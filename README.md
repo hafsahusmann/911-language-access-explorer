@@ -37,6 +37,11 @@ Never commit `.streamlit/secrets.toml` or a service-account JSON key.
   later/backfilled addition, one center's data gap) so cross-center comparisons aren't
   misread as real performance differences — see the manuscript's Sample/Procedures and
   Limitations sections.
+- **Prearrival Instructions & Compliance:** how many calls got prearrival instructions
+  (PAI), % of those where the caller complied for LL vs. No LL calls (with 95% Wilson
+  confidence intervals and n on every bar), switchable by prearrival type (CPR vs.
+  non-CPR), language group, or call center, plus the full 5-level compliance breakdown.
+  Compliance is only coded when PAI were given, so calls with PAI are the denominator.
 - **Charts:** interpreter use, weekly volume, language groups, hang-ups, response/onscene
   times, jargon vs compliance, emotion validation, emergency type, system delay.
 - **Filtered data table** with CSV download of the current filter view.
@@ -49,7 +54,10 @@ Raw SPSS (`.sav`) stays offline / off-repo (see `.gitignore`). To refresh the Sh
 python data/prep_data.py path/to/new_file.sav
 ```
 
-That writes a local `data/calls.csv` (also gitignored). Re-import that CSV into the
+That writes a local `data/calls.csv` (also gitignored). As of Nov 2026 it includes two
+extra columns at the end, `compliance_detail` and `prearrival_type`, used by the
+compliance section. If the Sheet doesn't have them yet, the app still runs and skips the
+parts that need them. Re-import that CSV into the
 Google Sheet tab (or overwrite the tab). The live app picks up changes on the next
 cache refresh (about 5 minutes), or after a redeploy.
 

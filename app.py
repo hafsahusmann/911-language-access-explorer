@@ -6,9 +6,12 @@ Runs on the real, de-identified dataset exported from the study's SPSS file
 (see data/prep_data.py to regenerate data/calls.csv from a new .sav export).
 """
 
+import math
+
 import streamlit as st
 import pandas as pd
 import plotly.express as px
+import plotly.graph_objects as go
 
 try:
     import gspread
@@ -89,6 +92,10 @@ def _clean_zip(series: pd.Series) -> pd.Series:
 
 def _normalize(df: pd.DataFrame) -> pd.DataFrame:
     df = df.copy()
+    # Google Sheets returns empty cells as "" rather than null. Turn them into
+    # real nulls so dropna()/notna() work the same as with the local CSV.
+    text_cols = df.select_dtypes(include="object").columns
+    df[text_cols] = df[text_cols].replace("", pd.NA)
     df["zip_code"] = _clean_zip(df["zip_code"])
     df["call_date"] = pd.to_datetime(df["call_date"])
     for col in NUMERIC_COLUMNS:
@@ -147,14 +154,12 @@ if not _has_sheet_secrets():
 df = load_data()
 
 # ---------------------------------------------------------------------------
-# Sidebar filters
+# Sidebar filters — shared across every call-center tab below. Call Center
+# itself isn't a sidebar filter anymore; the tabs are the call-center filter.
 # ---------------------------------------------------------------------------
 st.sidebar.header("Filters")
 
-centers_sel = st.sidebar.multiselect(
-    "Call Center", options=sorted(df["call_center"].dropna().unique()),
-    default=sorted(df["call_center"].dropna().unique()),
-)
+call_centers_all = sorted(df["call_center"].dropna().unique())
 
 dated = df["call_date"].dropna()
 min_date, max_date = dated.min().date(), dated.max().date()
@@ -176,58 +181,66 @@ tod_options = [c for c in df["time_of_day"].cat.categories] if hasattr(df["time_
 tod_sel = st.sidebar.multiselect("Time of Day", options=tod_options, default=[])
 
 # ---------------------------------------------------------------------------
-# Apply filters
+# Apply the shared filters (everything except call center, which the tabs
+# below handle).
 # ---------------------------------------------------------------------------
-filtered = df[df["call_center"].isin(centers_sel)]
+base_filtered = df
 
 if isinstance(date_range, tuple) and len(date_range) == 2:
     start, end = date_range
-    in_range = (filtered["call_date"].dt.date >= start) & (filtered["call_date"].dt.date <= end)
-    filtered = filtered[in_range | filtered["call_date"].isna()]
+    in_range = (base_filtered["call_date"].dt.date >= start) & (base_filtered["call_date"].dt.date <= end)
+    base_filtered = base_filtered[in_range | base_filtered["call_date"].isna()]
 
 if interp_choice != "All":
-    filtered = filtered[filtered["interpreter_used"] == interp_choice]
+    base_filtered = base_filtered[base_filtered["interpreter_used"] == interp_choice]
 
 if lang_group_sel:
-    filtered = filtered[filtered["lang_group"].isin(lang_group_sel)]
+    base_filtered = base_filtered[base_filtered["lang_group"].isin(lang_group_sel)]
 
 if zip_sel:
-    filtered = filtered[filtered["zip_code"].isin(zip_sel)]
+    base_filtered = base_filtered[base_filtered["zip_code"].isin(zip_sel)]
 
 if tod_sel:
-    filtered = filtered[filtered["time_of_day"].isin(tod_sel)]
-
-# ---------------------------------------------------------------------------
-# Stat cards
-# ---------------------------------------------------------------------------
-total_calls = len(filtered)
-pct_interp = (filtered["interpreter_used"].eq("Yes").mean() * 100) if total_calls else 0
-# interpreter_connect_min = OPI connection time minus access time — the full
-# time a caller/PST spent on hold waiting for an interpreter (system delay).
-avg_system_delay = filtered["interpreter_connect_min"].mean() if total_calls else 0
-
-c1, c2, c3 = st.columns(3)
-for col, value, label in zip(
-    [c1, c2, c3],
-    [f"{total_calls:,}", f"{pct_interp:.0f}%", f"{avg_system_delay:.1f} min"],
-    ["Total Calls", "Interpreter Use", "Avg System Delay"],
-):
-    col.markdown(
-        f'<div class="stat-card"><div class="value">{value}</div>'
-        f'<div class="label">{label}</div></div>',
-        unsafe_allow_html=True,
-    )
-
-st.caption(
-    "Total Calls = count of `call_id` in the current filter. Interpreter Use = share "
-    "of `interpreter_used` equal to \"Yes.\" Avg System Delay = mean of "
-    "`interpreter_connect_min` (OPI connection timestamp minus OPI access timestamp — "
-    "the minutes a caller/PST spent on hold waiting for an interpreter to pick up)."
-)
-
-st.write("")
+    base_filtered = base_filtered[base_filtered["time_of_day"].isin(tod_sel)]
 
 CORAL_TEAL = {"Yes": CORAL, "No": TEAL}
+
+# Compliance colors. Deliberately NOT coral/teal: elsewhere on the site coral
+# means "LL used", so reusing it for "no compliance" was confusing.
+GRAY = "#9A95A1"
+COMPLIANCE_COLORS = {"Compliance": PURPLE, "No compliance": GRAY}
+
+# 5-level compliance detail, ordered from least to most compliant.
+COMPLIANCE_DETAIL_ORDER = [
+    "No acknowledgement",
+    "Refused",
+    "Unable / good reason not to",
+    "Says they will follow",
+    "Actively following",
+]
+COMPLIANCE_DETAIL_COLORS = {
+    "No acknowledgement": "#5F5B66",
+    "Refused": "#8A8591",
+    "Unable / good reason not to": "#C9C5CE",
+    "Says they will follow": LAVENDER,
+    "Actively following": PURPLE,
+}
+
+LL_LABELS = {"Yes": "LL", "No": "No LL"}
+LL_COLORS = {"LL": CORAL, "No LL": TEAL}
+SMALL_N = 10  # groups with fewer calls than this are faded + hatched
+
+
+def wilson_ci(k: int, n: int, z: float = 1.96):
+    """95% Wilson score interval for a proportion k/n, returned in percent.
+    Better than the normal approximation for small n or rates near 100%."""
+    if n == 0:
+        return (float("nan"), float("nan"))
+    p = k / n
+    denom = 1 + z**2 / n
+    center = (p + z**2 / (2 * n)) / denom
+    half = z * math.sqrt(p * (1 - p) / n + z**2 / (4 * n**2)) / denom
+    return (max(0.0, center - half) * 100, min(1.0, center + half) * 100)
 
 
 def empty_notice():
@@ -235,16 +248,293 @@ def empty_notice():
 
 
 # ---------------------------------------------------------------------------
-# Charts, grouped by category (see the team's plot-tracking sheet).
-# Language Access is kept first; order within a category doesn't matter.
-# When adding a new chart, pick (or add) a category section for it below.
+# Prearrival Instructions & Compliance
+#
+# Compliance is one of the study's binary outcomes. It is only coded when the
+# call-taker gave prearrival instructions (PAI), so every number in this
+# section uses "calls with PAI" as the denominator, not all calls.
+#
+# Columns used:
+#   compliance         Compliance / No compliance (SPSS compliance_bin)
+#   compliance_detail  5-level coding behind it (SPSS compliance)
+#   prearrival_type    None given / Non-CPR / CPR (SPSS pai_threeway)
+# compliance_detail and prearrival_type were added to prep_data.py in Nov 2026.
+# If the Google Sheet doesn't have them yet, the parts that need them are
+# skipped with a note instead of crashing.
 # ---------------------------------------------------------------------------
+COMPARE_OPTIONS = {
+    "Prearrival type": "prearrival_type",
+    "Language group": "lang_group",
+    "Call center": "call_center",
+}
+LANG_GROUP_ORDER = ["Spanish", "High-frequency", "Low-frequency", "Unknown"]
 
-st.header("Call Center Detail")
 
-with st.expander("About these four call centers — read before comparing", expanded=True):
-    st.markdown(
-        """
+def _compliance_rates(pai: pd.DataFrame, group_col: str | None) -> pd.DataFrame:
+    """% compliant with Wilson 95% CI, by LL use and (optionally) group_col."""
+    keys = ["ll"] + ([group_col] if group_col else [])
+    rows = []
+    for key_vals, grp in pai.groupby(keys, observed=True):
+        key_vals = key_vals if isinstance(key_vals, tuple) else (key_vals,)
+        n = len(grp)
+        k = int(grp["compliance"].eq("Compliance").sum())
+        lo, hi = wilson_ci(k, n)
+        row = dict(zip(keys, key_vals))
+        row.update(n=n, k=k, pct=k / n * 100, lo=lo, hi=hi)
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def _compliance_rate_chart(pai: pd.DataFrame, compare_by: str) -> go.Figure:
+    group_col = COMPARE_OPTIONS[compare_by]
+
+    if group_col == "prearrival_type":
+        # "All prearrivals" first, then each type that actually had PAI.
+        overall = _compliance_rates(pai, None).assign(prearrival_type="All prearrivals")
+        by_type = _compliance_rates(pai, group_col)
+        rates = pd.concat([overall, by_type], ignore_index=True)
+        order = ["All prearrivals"] + [t for t in ["CPR", "Non-CPR"] if t in set(by_type[group_col])]
+    else:
+        rates = _compliance_rates(pai, group_col)
+        present = set(rates[group_col]) if len(rates) else set()
+        if group_col == "lang_group":
+            order = [g for g in LANG_GROUP_ORDER if g in present]
+        else:
+            order = sorted(present)
+
+    # One bar per (category, LL use) pair that has data. Built as a single
+    # trace with an explicit x position per bar so a category that only has LL
+    # calls (e.g. Spanish) gets a centered bar instead of a half-empty slot.
+    rates = rates.dropna(subset=["n"])
+    cats = [c for c in order if c in set(rates[group_col])]
+    xs, tickvals, ticktext = [], [], []
+    bars = []
+    for i, cat in enumerate(cats):
+        present = [ll for ll in ["LL", "No LL"] if ((rates[group_col] == cat) & (rates["ll"] == ll)).any()]
+        offsets = [0.0] if len(present) == 1 else [-0.21, 0.21]
+        for ll, off in zip(present, offsets):
+            r = rates[(rates[group_col] == cat) & (rates["ll"] == ll)].iloc[0]
+            bars.append((i + off, ll, r))
+        tickvals.append(i)
+        ticktext.append(cat)
+
+    fig = go.Figure()
+    if bars:
+        x = [b[0] for b in bars]
+        ll_of = [b[1] for b in bars]
+        r = pd.DataFrame([b[2] for b in bars])
+        small = (r["n"] < SMALL_N).tolist()
+        fig.add_trace(go.Bar(
+            x=x, y=r["pct"], width=0.38, showlegend=False,
+            marker=dict(
+                color=[LL_COLORS[ll] for ll in ll_of],
+                opacity=[0.45 if sm else 1.0 for sm in small],
+                pattern=dict(shape=["/" if sm else "" for sm in small], fgcolor="white"),
+            ),
+            error_y=dict(
+                type="data", symmetric=False,
+                array=r["hi"] - r["pct"], arrayminus=r["pct"] - r["lo"],
+                color="#5F5B66", thickness=1.2, width=4,
+            ),
+            text=[f"{p:.0f}%<br>n={int(n)}" for p, n in zip(r["pct"], r["n"])],
+            textposition="inside", insidetextanchor="start",
+            textfont=dict(color=["#2C2A30" if sm else "white" for sm in small], size=12),
+            customdata=list(zip(
+                [ticktext[round(xi)] for xi in x], ll_of,
+                r["k"], r["n"], r["lo"], r["hi"],
+            )),
+            hovertemplate=(
+                "<b>%{customdata[0]} · %{customdata[1]}</b><br>"
+                "%{y:.0f}% compliant (%{customdata[2]:.0f} of %{customdata[3]:.0f})<br>"
+                "95% CI %{customdata[4]:.0f}–%{customdata[5]:.0f}%<extra></extra>"
+            ),
+        ))
+        # Legend entries only (no data).
+        for ll in ["LL", "No LL"]:
+            if ll in ll_of:
+                fig.add_trace(go.Bar(x=[None], y=[None], name=ll, marker_color=LL_COLORS[ll]))
+
+    fig.update_layout(
+        barmode="overlay",
+        yaxis=dict(title="% of calls with PAI that complied", range=[0, 105], ticksuffix="%"),
+        xaxis=dict(title="", tickmode="array", tickvals=tickvals, ticktext=ticktext,
+                   range=[-0.6, len(tickvals) - 0.4]),
+        legend=dict(title="", orientation="h", y=1.08, x=0),
+        margin=dict(t=30, b=10),
+    )
+    return fig
+
+
+def _compliance_detail_chart(pai: pd.DataFrame) -> go.Figure:
+    counts = (
+        pai.dropna(subset=["compliance_detail"])
+        .groupby(["ll", "compliance_detail"]).size().rename("count").reset_index()
+    )
+    counts["pct"] = counts["count"] / counts.groupby("ll")["count"].transform("sum") * 100
+    totals = counts.groupby("ll")["count"].sum()
+    rows = [ll for ll in ["No LL", "LL"] if ll in totals.index]
+    labels = {ll: f"{ll} (n={totals[ll]})" for ll in rows}
+
+    fig = go.Figure()
+    for level in COMPLIANCE_DETAIL_ORDER:
+        sub = counts[counts["compliance_detail"] == level].set_index("ll").reindex(rows)
+        sub = sub.fillna({"count": 0, "pct": 0})
+        fig.add_trace(go.Bar(
+            name=level, orientation="h",
+            y=[labels[r] for r in rows], x=sub["pct"],
+            marker=dict(color=COMPLIANCE_DETAIL_COLORS[level], line=dict(color="white", width=1)),
+            text=[f"{p:.0f}%" if p >= 6 else "" for p in sub["pct"]],
+            textposition="inside", insidetextanchor="middle",
+            textfont=dict(color="white" if level in ("No acknowledgement", "Actively following") else "#2C2A30"),
+            customdata=sub["count"].to_numpy(),
+            hovertemplate=f"<b>{level}</b><br>%{{x:.0f}}% (%{{customdata:.0f}} calls)<extra></extra>",
+        ))
+    fig.update_layout(
+        barmode="stack",
+        xaxis=dict(title="% of calls with PAI", range=[0, 100], ticksuffix="%"),
+        yaxis=dict(title=""),
+        legend=dict(title="", orientation="h", y=-0.35, x=0, traceorder="normal"),
+        margin=dict(t=10, b=10), height=260,
+    )
+    return fig
+
+
+def render_compliance_section(filtered: pd.DataFrame, key: str):
+    st.header("Prearrival Instructions & Compliance")
+
+    has_type = "prearrival_type" in filtered.columns
+    has_detail = "compliance_detail" in filtered.columns
+
+    pai = filtered[filtered["compliance"].notna()].copy()
+    pai["ll"] = pai["interpreter_used"].map(LL_LABELS)
+    pai = pai[pai["ll"].notna()]
+
+    total = len(filtered)
+    if not total:
+        empty_notice()
+        return
+
+    # Stat cards: how many calls got PAI, and the headline rate for each group.
+    def rate(ll):
+        g = pai[pai["ll"] == ll]
+        return (f"{g['compliance'].eq('Compliance').mean() * 100:.0f}%", len(g)) if len(g) else ("–", 0)
+
+    ll_rate, ll_n = rate("LL")
+    no_rate, no_n = rate("No LL")
+    c1, c2, c3 = st.columns(3)
+    for col, value, label in zip(
+        [c1, c2, c3],
+        [f"{len(pai):,} of {total:,}", ll_rate, no_rate],
+        ["Calls with prearrival instructions",
+         f"Complied · LL calls (n={ll_n})", f"Complied · No LL calls (n={no_n})"],
+    ):
+        col.markdown(
+            f'<div class="stat-card"><div class="value">{value}</div>'
+            f'<div class="label">{label}</div></div>',
+            unsafe_allow_html=True,
+        )
+
+    st.caption(
+        "Compliance is only coded when the call-taker gave prearrival instructions (PAI), "
+        "so every rate here uses **calls with PAI** as the denominator. \"Complied\" is the "
+        "study's binary compliance measure (`compliance`): mostly calls where the caller "
+        "said they would follow the instructions or was seen actively following them."
+    )
+    st.write("")
+
+    if pai.empty:
+        st.info("None of the calls in the current filter received prearrival instructions.")
+        return
+
+    st.subheader("Compliance Rate, LL vs. No LL")
+    options = list(COMPARE_OPTIONS) if has_type else [o for o in COMPARE_OPTIONS if o != "Prearrival type"]
+    compare_by = st.radio(
+        "Compare by", options=options, horizontal=True, key=f"compliance_compare_{key}",
+    )
+    st.caption(
+        "Bars show % of calls with PAI where the caller complied; whiskers are 95% "
+        f"confidence intervals (Wilson). Faded, striped bars have fewer than {SMALL_N} "
+        "calls, so treat them with caution. CPR instructions are the hardest to follow "
+        "and are worth looking at separately from other PAI. Spanish / High- / "
+        "Low-frequency language groups are almost all LL calls; Unknown is almost all "
+        "No LL. Call center differences reflect how each center was sampled as much as "
+        "real performance (see About these four call centers).\n\n"
+        "Variables: `compliance`, `interpreter_used`, plus `prearrival_type`, "
+        "`lang_group`, or `call_center` depending on the comparison."
+    )
+    st.plotly_chart(
+        _compliance_rate_chart(pai, compare_by),
+        use_container_width=True, key=f"compliance_rate_{key}",
+    )
+    if not has_type:
+        st.caption(
+            "To compare CPR vs. other prearrivals, add the `prearrival_type` column to the "
+            "Google Sheet (re-run `data/prep_data.py` and re-import `calls.csv`)."
+        )
+
+    st.subheader("What Compliance Looked Like")
+    st.caption(
+        "The full 5-level coding behind the yes/no measure, among calls with PAI. "
+        "Gray = did not comply, purple = complied. \"Unable / good reason not to\" covers "
+        "callers who physically couldn't follow the instructions.\n\n"
+        "Variables: `compliance_detail`, `interpreter_used`."
+    )
+    if has_detail and pai["compliance_detail"].notna().any():
+        st.plotly_chart(
+            _compliance_detail_chart(pai),
+            use_container_width=True, key=f"compliance_detail_{key}",
+        )
+    else:
+        st.caption(
+            "Not available yet: add the `compliance_detail` column to the Google Sheet "
+            "(re-run `data/prep_data.py` and re-import `calls.csv`)."
+        )
+
+
+# ---------------------------------------------------------------------------
+# The full dashboard body. Called once per call-center tab below — every
+# chart, filter, and caption is identical across tabs; only which rows get
+# passed in as `filtered` changes (all centers, or just the active tab's).
+# ---------------------------------------------------------------------------
+def render_dashboard(filtered: pd.DataFrame, key: str = "all"):
+    total_calls = len(filtered)
+    pct_interp = (filtered["interpreter_used"].eq("Yes").mean() * 100) if total_calls else 0
+    # interpreter_connect_min = OPI connection time minus access time — the full
+    # time a caller/PST spent on hold waiting for an interpreter (system delay).
+    avg_system_delay = filtered["interpreter_connect_min"].mean() if total_calls else 0
+
+    c1, c2, c3 = st.columns(3)
+    for col, value, label in zip(
+        [c1, c2, c3],
+        [f"{total_calls:,}", f"{pct_interp:.0f}%", f"{avg_system_delay:.1f} min"],
+        ["Total Calls", "Interpreter Use", "Avg System Delay"],
+    ):
+        col.markdown(
+            f'<div class="stat-card"><div class="value">{value}</div>'
+            f'<div class="label">{label}</div></div>',
+            unsafe_allow_html=True,
+        )
+
+    st.caption(
+        "Total Calls = count of `call_id` in the current filter. Interpreter Use = share "
+        "of `interpreter_used` equal to \"Yes.\" Avg System Delay = mean of "
+        "`interpreter_connect_min` (OPI connection timestamp minus OPI access timestamp — "
+        "the minutes a caller/PST spent on hold waiting for an interpreter to pick up)."
+    )
+
+    st.write("")
+
+    # -----------------------------------------------------------------------
+    # Charts, grouped by category (see the team's plot-tracking sheet).
+    # Language Access is kept first; order within a category doesn't matter.
+    # When adding a new chart, pick (or add) a category section for it below.
+    # -----------------------------------------------------------------------
+
+    st.header("Call Center Detail")
+
+    with st.expander("About these four call centers — read before comparing", expanded=True):
+        st.markdown(
+            """
 Study calls come from **four Emergency Communication Centers (ECCs)**: Valley,
 NORCOM, and Benton/Franklin in Washington State, and Verdugo in California. All
 four follow Criteria-Based Dispatch (CBD) or closely related protocols, but they
@@ -269,314 +559,334 @@ reflect study design as much as (or more than) real differences between centers:
 
 Treat the breakdowns below as descriptive context for this dataset, not as
 evidence about which call center performs better.
-        """
-    )
-
-if total_calls:
-    st.caption(
-        "Each card groups calls by `call_center` and shows: count of `call_id`; "
-        "% of `interpreter_used` = \"Yes\"; and the mean, per center, of "
-        "`interpreter_connect_min` (system delay), `response_time_min` (dispatch "
-        "time), and `onscene_time_min` (onscene time), all in minutes."
-    )
-    center_summary = (
-        filtered.groupby("call_center")
-        .agg(
-            calls=("call_id", "count"),
-            pct_ll=("interpreter_used", lambda s: (s == "Yes").mean() * 100),
-            avg_system_delay=("interpreter_connect_min", "mean"),
-            avg_response=("response_time_min", "mean"),
-            avg_onscene=("onscene_time_min", "mean"),
-        )
-        .reset_index()
-        .sort_values("calls", ascending=False)
-    )
-
-    center_cols = st.columns(len(center_summary))
-    for col, row in zip(center_cols, center_summary.itertuples()):
-        col.markdown(
-            f'<div class="stat-card"><div class="value">{row.calls}</div>'
-            f'<div class="label">{row.call_center}</div></div>',
-            unsafe_allow_html=True,
-        )
-        col.caption(
-            f"{row.pct_ll:.0f}% LL use  \n"
-            f"System delay: {row.avg_system_delay:.1f} min  \n"
-            f"Dispatch: {row.avg_response:.1f} min  \n"
-            f"Onscene: {row.avg_onscene:.1f} min"
+            """
         )
 
-    st.write("")
-
-    st.caption(
-        "Mean `response_time_min` (dispatch time) and `onscene_time_min` (onscene "
-        "time) per `call_center`, in minutes."
-    )
-    center_time_summary = (
-        filtered.groupby("call_center")[["response_time_min", "onscene_time_min"]]
-        .mean().reset_index()
-        .melt(id_vars="call_center", var_name="metric", value_name="minutes")
-    )
-    center_time_summary["metric"] = center_time_summary["metric"].map({
-        "response_time_min": "Dispatch time",
-        "onscene_time_min": "Onscene time",
-    })
-    fig = px.bar(
-        center_time_summary, x="call_center", y="minutes", color="metric", barmode="group",
-        color_discrete_map={"Dispatch time": CORAL, "Onscene time": TEAL},
-        labels={"call_center": "", "minutes": "Avg Minutes", "metric": ""},
-    )
-    fig.update_layout(legend_title="", margin=dict(t=10, b=10))
-    st.plotly_chart(fig, use_container_width=True)
-else:
-    empty_notice()
-
-st.header("Language Access")
-chart_col1, chart_col2 = st.columns(2)
-
-with chart_col1:
-    st.subheader("Interpreter Use by Call Center")
-    st.caption(
-        "Note. Due to random stratified sampling procedures and adjustments made to "
-        "sampling strategy to balance unequal group sizes, the proportions displayed "
-        "above only apply to this specific sample and should not be taken to represent "
-        "true proportions of interpreter use. For example, Language Line calls were "
-        "purposefully oversampled from Benton/Franklin and Verdugo. Similarly, high "
-        "acuity BLS calls were included in the NORCOM sample to increase the "
-        "proportion of Language Line calls from that site.\n\n"
-        "Variables: `call_center`, `interpreter_used` (Yes/No). Bars count `call_id`."
-    )
     if total_calls:
-        summary = (
-            filtered.groupby(["call_center", "interpreter_used"])
-            .size().reset_index(name="count")
+        st.caption(
+            "Each card groups calls by `call_center` and shows: count of `call_id`; "
+            "% of `interpreter_used` = \"Yes\"; and the mean, per center, of "
+            "`interpreter_connect_min` (system delay), `response_time_min` (dispatch "
+            "time), and `onscene_time_min` (onscene time), all in minutes."
         )
-        fig = px.bar(
-            summary, x="call_center", y="count", color="interpreter_used", barmode="group",
-            color_discrete_map=CORAL_TEAL,
-            labels={"call_center": "", "count": "Calls", "interpreter_used": "Interpreter"},
-        )
-        fig.update_layout(legend_title="", margin=dict(t=10, b=10))
-        st.plotly_chart(fig, use_container_width=True)
-    else:
-        empty_notice()
-
-with chart_col2:
-    st.subheader("Language Groups by Call Center")
-    st.caption(
-        "Note. 90% of calls with a known caller language were identified through the "
-        "process of requesting an interpreter. As a result, the unknown language group "
-        "is almost entirely made up of Language Barrier calls that did not access an "
-        "interpreter. High-frequency languages include: Russian, Vietnamese, Armenian, "
-        "and Mandarin. Low frequency languages include: Amharic, Arabic, Cantonese, "
-        "Creole, Dari, Farsi, French, Japanese, Korean, Nepali, Pashto, Persian, "
-        "Portuguese, Punjabi, Somali, Thai, Tigrinya, and Ukrainian.\n\n"
-        "Variables: `call_center`, `lang_group` (Spanish / High-frequency / "
-        "Low-frequency / Unknown). Bars count `call_id`."
-    )
-    if total_calls:
-        summary = (
-            filtered.groupby(["call_center", "lang_group"])
-            .size().reset_index(name="count")
-        )
-        fig = px.bar(
-            summary, x="call_center", y="count", color="lang_group", barmode="stack",
-            labels={"call_center": "", "count": "Calls", "lang_group": "Language Group"},
-        )
-        fig.update_layout(legend_title="", margin=dict(t=10, b=10))
-        st.plotly_chart(fig, use_container_width=True)
-    else:
-        empty_notice()
-
-chart_col3, chart_col4 = st.columns(2)
-
-with chart_col3:
-    st.subheader("Emergency Type Within Language Group")
-    st.caption(
-        "Variables: `lang_group`, `emergency_type` (the call's final incident/type "
-        "code — e.g. respiratory distress, cardiac arrest). Bars count `call_id`; "
-        "calls with no recorded `emergency_type` are dropped."
-    )
-    if total_calls:
-        summary = (
-            filtered.dropna(subset=["emergency_type"])
-            .groupby(["lang_group", "emergency_type"])
-            .size().reset_index(name="count")
-        )
-        fig = px.bar(
-            summary, x="lang_group", y="count", color="emergency_type", barmode="stack",
-            labels={"lang_group": "", "count": "Calls", "emergency_type": "Emergency Type"},
-        )
-        fig.update_layout(legend_title="", margin=dict(t=10, b=10))
-        st.plotly_chart(fig, use_container_width=True)
-    else:
-        empty_notice()
-
-with chart_col4:
-    st.subheader("Language Line Hold Duration (System Delays) by Language Frequency Groups")
-    st.caption(
-        "System delay = OPI connection time minus access time (full time on hold). "
-        "Bars show the mean with error bars spanning the IQR. The Unknown group is "
-        "dropped — very few of those calls actually connected to an interpreter. "
-        "In the published study, system delay ranged from 27s (SD 22) for Spanish "
-        "speakers to 133s (SD 113) for Russian speakers — the shortest and longest "
-        "among the five most common languages (manuscript Results).\n\n"
-        "Variables: `lang_group`, `interpreter_connect_min`."
-    )
-    if total_calls:
-        connect = filtered.dropna(subset=["interpreter_connect_min"])
-        connect = connect[connect["lang_group"] != "Unknown"]
-        summary = (
-            connect.groupby("lang_group")["interpreter_connect_min"]
-            .agg(mean="mean", q25=lambda s: s.quantile(0.25), q75=lambda s: s.quantile(0.75))
+        center_summary = (
+            filtered.groupby("call_center")
+            .agg(
+                calls=("call_id", "count"),
+                pct_ll=("interpreter_used", lambda s: (s == "Yes").mean() * 100),
+                avg_system_delay=("interpreter_connect_min", "mean"),
+                avg_response=("response_time_min", "mean"),
+                avg_onscene=("onscene_time_min", "mean"),
+            )
             .reset_index()
+            .sort_values("calls", ascending=False)
         )
-        summary["err_plus"] = summary["q75"] - summary["mean"]
-        summary["err_minus"] = summary["mean"] - summary["q25"]
+
+        center_cols = st.columns(len(center_summary))
+        for col, row in zip(center_cols, center_summary.itertuples()):
+            col.markdown(
+                f'<div class="stat-card"><div class="value">{row.calls}</div>'
+                f'<div class="label">{row.call_center}</div></div>',
+                unsafe_allow_html=True,
+            )
+            col.caption(
+                f"{row.pct_ll:.0f}% LL use  \n"
+                f"System delay: {row.avg_system_delay:.1f} min  \n"
+                f"Dispatch: {row.avg_response:.1f} min  \n"
+                f"Onscene: {row.avg_onscene:.1f} min"
+            )
+
+        st.write("")
+
+        st.caption(
+            "Mean `response_time_min` (dispatch time) and `onscene_time_min` (onscene "
+            "time) per `call_center`, in minutes."
+        )
+        center_time_summary = (
+            filtered.groupby("call_center")[["response_time_min", "onscene_time_min"]]
+            .mean().reset_index()
+            .melt(id_vars="call_center", var_name="metric", value_name="minutes")
+        )
+        center_time_summary["metric"] = center_time_summary["metric"].map({
+            "response_time_min": "Dispatch time",
+            "onscene_time_min": "Onscene time",
+        })
         fig = px.bar(
-            summary, x="lang_group", y="mean",
-            error_y="err_plus", error_y_minus="err_minus",
-            labels={"lang_group": "", "mean": "Avg System Delay (min)"},
-            color_discrete_sequence=[PURPLE],
+            center_time_summary, x="call_center", y="minutes", color="metric", barmode="group",
+            color_discrete_map={"Dispatch time": CORAL, "Onscene time": TEAL},
+            labels={"call_center": "", "minutes": "Avg Minutes", "metric": ""},
         )
+        fig.update_layout(legend_title="", margin=dict(t=10, b=10))
+        st.plotly_chart(fig, use_container_width=True)
+    else:
+        empty_notice()
+
+    st.header("Language Access")
+    chart_col1, chart_col2 = st.columns(2)
+
+    with chart_col1:
+        st.subheader("Interpreter Use by Call Center")
+        st.caption(
+            "Note. Due to random stratified sampling procedures and adjustments made to "
+            "sampling strategy to balance unequal group sizes, the proportions displayed "
+            "above only apply to this specific sample and should not be taken to represent "
+            "true proportions of interpreter use. For example, Language Line calls were "
+            "purposefully oversampled from Benton/Franklin and Verdugo. Similarly, high "
+            "acuity BLS calls were included in the NORCOM sample to increase the "
+            "proportion of Language Line calls from that site.\n\n"
+            "Variables: `call_center`, `interpreter_used` (Yes/No). Bars count `call_id`."
+        )
+        if total_calls:
+            summary = (
+                filtered.groupby(["call_center", "interpreter_used"])
+                .size().reset_index(name="count")
+            )
+            fig = px.bar(
+                summary, x="call_center", y="count", color="interpreter_used", barmode="group",
+                color_discrete_map=CORAL_TEAL,
+                labels={"call_center": "", "count": "Calls", "interpreter_used": "Interpreter"},
+            )
+            fig.update_layout(legend_title="", margin=dict(t=10, b=10))
+            st.plotly_chart(fig, use_container_width=True)
+        else:
+            empty_notice()
+
+    with chart_col2:
+        st.subheader("Language Groups by Call Center")
+        st.caption(
+            "Note. 90% of calls with a known caller language were identified through the "
+            "process of requesting an interpreter. As a result, the unknown language group "
+            "is almost entirely made up of Language Barrier calls that did not access an "
+            "interpreter. High-frequency languages include: Russian, Vietnamese, Armenian, "
+            "and Mandarin. Low frequency languages include: Amharic, Arabic, Cantonese, "
+            "Creole, Dari, Farsi, French, Japanese, Korean, Nepali, Pashto, Persian, "
+            "Portuguese, Punjabi, Somali, Thai, Tigrinya, and Ukrainian.\n\n"
+            "Variables: `call_center`, `lang_group` (Spanish / High-frequency / "
+            "Low-frequency / Unknown). Bars count `call_id`."
+        )
+        if total_calls:
+            summary = (
+                filtered.groupby(["call_center", "lang_group"])
+                .size().reset_index(name="count")
+            )
+            fig = px.bar(
+                summary, x="call_center", y="count", color="lang_group", barmode="stack",
+                labels={"call_center": "", "count": "Calls", "lang_group": "Language Group"},
+            )
+            fig.update_layout(legend_title="", margin=dict(t=10, b=10))
+            st.plotly_chart(fig, use_container_width=True)
+        else:
+            empty_notice()
+
+    chart_col3, chart_col4 = st.columns(2)
+
+    with chart_col3:
+        st.subheader("Emergency Type Within Language Group")
+        st.caption(
+            "Variables: `lang_group`, `emergency_type` (the call's final incident/type "
+            "code — e.g. respiratory distress, cardiac arrest). Bars count `call_id`; "
+            "calls with no recorded `emergency_type` are dropped."
+        )
+        if total_calls:
+            summary = (
+                filtered.dropna(subset=["emergency_type"])
+                .groupby(["lang_group", "emergency_type"])
+                .size().reset_index(name="count")
+            )
+            fig = px.bar(
+                summary, x="lang_group", y="count", color="emergency_type", barmode="stack",
+                labels={"lang_group": "", "count": "Calls", "emergency_type": "Emergency Type"},
+            )
+            fig.update_layout(legend_title="", margin=dict(t=10, b=10))
+            st.plotly_chart(fig, use_container_width=True)
+        else:
+            empty_notice()
+
+    with chart_col4:
+        st.subheader("Language Line Hold Duration (System Delays) by Language Frequency Groups")
+        st.caption(
+            "System delay = OPI connection time minus access time (full time on hold). "
+            "Bars show the mean with error bars spanning the IQR. The Unknown group is "
+            "dropped — very few of those calls actually connected to an interpreter. "
+            "In the published study, system delay ranged from 27s (SD 22) for Spanish "
+            "speakers to 133s (SD 113) for Russian speakers — the shortest and longest "
+            "among the five most common languages (manuscript Results).\n\n"
+            "Variables: `lang_group`, `interpreter_connect_min`."
+        )
+        if total_calls:
+            connect = filtered.dropna(subset=["interpreter_connect_min"])
+            connect = connect[connect["lang_group"] != "Unknown"]
+            summary = (
+                connect.groupby("lang_group")["interpreter_connect_min"]
+                .agg(mean="mean", q25=lambda s: s.quantile(0.25), q75=lambda s: s.quantile(0.75))
+                .reset_index()
+            )
+            summary["err_plus"] = summary["q75"] - summary["mean"]
+            summary["err_minus"] = summary["mean"] - summary["q25"]
+            fig = px.bar(
+                summary, x="lang_group", y="mean",
+                error_y="err_plus", error_y_minus="err_minus",
+                labels={"lang_group": "", "mean": "Avg System Delay (min)"},
+                color_discrete_sequence=[PURPLE],
+            )
+            fig.update_layout(margin=dict(t=10, b=10))
+            st.plotly_chart(fig, use_container_width=True)
+        else:
+            empty_notice()
+
+    st.header("Response Patterns")
+    st.caption(
+        "`response_time_min` = manuscript Table 2's \"time to first dispatch\"; "
+        "`onscene_time_min` = \"time to first arrival on scene.\" Published study-wide "
+        "medians [IQR]: dispatch 1.59 min [0.78, 1.93] (non-LL 1.26, LL 2.01); arrival "
+        "on scene 7.52 min [5.62, 8.60] (non-LL 7.09, LL 8.13) — useful as a sanity "
+        "check against whatever filtered subset you're viewing below."
+    )
+
+    st.subheader("Calls per Week")
+    st.caption(
+        "Variables: `call_date`, `call_id`. Weekly count of `call_id`, grouped by the "
+        "week of `call_date`; calls with no recorded `call_date` are excluded."
+    )
+    dated_filtered = filtered.dropna(subset=["call_date"])
+    if len(dated_filtered):
+        weekly = (
+            dated_filtered.set_index("call_date")
+            .resample("W")["call_id"].count()
+            .reset_index(name="calls")
+        )
+        fig = px.line(weekly, x="call_date", y="calls", labels={"call_date": "", "calls": "Calls"})
+        fig.update_traces(line_color=PURPLE)
         fig.update_layout(margin=dict(t=10, b=10))
         st.plotly_chart(fig, use_container_width=True)
     else:
         empty_notice()
 
-st.header("Response Patterns")
-st.caption(
-    "`response_time_min` = manuscript Table 2's \"time to first dispatch\"; "
-    "`onscene_time_min` = \"time to first arrival on scene.\" Published study-wide "
-    "medians [IQR]: dispatch 1.59 min [0.78, 1.93] (non-LL 1.26, LL 2.01); arrival "
-    "on scene 7.52 min [5.62, 8.60] (non-LL 7.09, LL 8.13) — useful as a sanity "
-    "check against whatever filtered subset you're viewing below."
-)
-
-st.subheader("Calls per Week")
-st.caption(
-    "Variables: `call_date`, `call_id`. Weekly count of `call_id`, grouped by the "
-    "week of `call_date`; calls with no recorded `call_date` are excluded."
-)
-dated_filtered = filtered.dropna(subset=["call_date"])
-if len(dated_filtered):
-    weekly = (
-        dated_filtered.set_index("call_date")
-        .resample("W")["call_id"].count()
-        .reset_index(name="calls")
-    )
-    fig = px.line(weekly, x="call_date", y="calls", labels={"call_date": "", "calls": "Calls"})
-    fig.update_traces(line_color=PURPLE)
-    fig.update_layout(margin=dict(t=10, b=10))
-    st.plotly_chart(fig, use_container_width=True)
-else:
-    empty_notice()
-
-st.subheader("Dispatch and Onscene Time by Zip Code (Top 15 by Volume)")
-st.caption(
-    "Variables: `zip_code`, `response_time_min` (dispatch time), `onscene_time_min` "
-    "(onscene time). Mean minutes per zip code, limited to the 15 zip codes with the "
-    "most calls (`call_id`) in the current filter; n per zip code shown in the axis label."
-)
-if total_calls:
-    zip_counts = filtered["zip_code"].value_counts()
-    top_zips = zip_counts.nlargest(15).index
-    zip_filtered = filtered[filtered["zip_code"].isin(top_zips)]
-    zip_summary = (
-        zip_filtered.groupby("zip_code")[["response_time_min", "onscene_time_min"]]
-        .mean().reset_index()
-        .melt(id_vars="zip_code", var_name="metric", value_name="minutes")
-    )
-    zip_summary["metric"] = zip_summary["metric"].map({
-        "response_time_min": "Dispatch time",
-        "onscene_time_min": "Onscene time",
-    })
-    zip_labels = {z: f"{z} (n={zip_counts[z]})" for z in top_zips}
-    zip_summary["zip_label"] = zip_summary["zip_code"].map(zip_labels)
-    fig = px.bar(
-        zip_summary, x="zip_label", y="minutes", color="metric", barmode="group",
-        color_discrete_map={"Dispatch time": CORAL, "Onscene time": TEAL},
-        labels={"zip_label": "", "minutes": "Avg Minutes", "metric": ""},
-    )
-    fig.update_xaxes(
-        type="category", categoryorder="array",
-        categoryarray=[zip_labels[z] for z in top_zips],
-    )
-    fig.update_layout(legend_title="", margin=dict(t=10, b=10))
-    st.plotly_chart(fig, use_container_width=True)
-else:
-    empty_notice()
-
-st.header("Caller Behavior")
-
-st.subheader("Hang-Ups Within Language Group")
-st.caption(
-    "Variables: `lang_group`, `hangup` (Yes/No). Bars count `call_id`. "
-    "Hang-ups are rare in this dataset, so some bars will be thin."
-)
-if total_calls:
-    summary = (
-        filtered.groupby(["lang_group", "hangup"])
-        .size().reset_index(name="count")
-    )
-    summary["hangup"] = summary["hangup"].map({"Yes": "Hang Up", "No": "No Hang Up"})
-    fig = px.bar(
-        summary, x="lang_group", y="count", color="hangup", barmode="group",
-        color_discrete_map={"Hang Up": CORAL, "No Hang Up": TEAL},
-        labels={"lang_group": "", "count": "Calls", "hangup": ""},
-    )
-    fig.update_layout(legend_title="", margin=dict(t=10, b=10))
-    st.plotly_chart(fig, use_container_width=True)
-else:
-    empty_notice()
-
-st.header("Dispatcher Communication")
-chart_col5, chart_col6 = st.columns(2)
-
-with chart_col5:
-    st.subheader("Jargon Use vs. Caller Compliance")
+    st.subheader("Dispatch and Onscene Time by Zip Code (Top 15 by Volume)")
     st.caption(
-        "Variables: `jargon_validation` (whether/how the dispatcher validated jargon "
-        "the caller used: no validation, validated with jargon, or validated without "
-        "jargon), `compliance` (whether the caller followed prearrival instructions). "
-        "Bars count `call_id`. Coral = No compliance. Teal = Compliance."
+        "Variables: `zip_code`, `response_time_min` (dispatch time), `onscene_time_min` "
+        "(onscene time). Mean minutes per zip code, limited to the 15 zip codes with the "
+        "most calls (`call_id`) in the current filter; n per zip code shown in the axis label."
     )
     if total_calls:
-        summary = (
-            filtered.dropna(subset=["jargon_validation", "compliance"])
-            .groupby(["jargon_validation", "compliance"])
-            .size().reset_index(name="count")
+        zip_counts = filtered["zip_code"].value_counts()
+        top_zips = zip_counts.nlargest(15).index
+        zip_filtered = filtered[filtered["zip_code"].isin(top_zips)]
+        zip_summary = (
+            zip_filtered.groupby("zip_code")[["response_time_min", "onscene_time_min"]]
+            .mean().reset_index()
+            .melt(id_vars="zip_code", var_name="metric", value_name="minutes")
         )
+        zip_summary["metric"] = zip_summary["metric"].map({
+            "response_time_min": "Dispatch time",
+            "onscene_time_min": "Onscene time",
+        })
+        zip_labels = {z: f"{z} (n={zip_counts[z]})" for z in top_zips}
+        zip_summary["zip_label"] = zip_summary["zip_code"].map(zip_labels)
         fig = px.bar(
-            summary, x="jargon_validation", y="count", color="compliance", barmode="group",
-            color_discrete_map={"No compliance": CORAL, "Compliance": TEAL},
-            labels={"jargon_validation": "", "count": "Calls", "compliance": ""},
+            zip_summary, x="zip_label", y="minutes", color="metric", barmode="group",
+            color_discrete_map={"Dispatch time": CORAL, "Onscene time": TEAL},
+            labels={"zip_label": "", "minutes": "Avg Minutes", "metric": ""},
+        )
+        fig.update_xaxes(
+            type="category", categoryorder="array",
+            categoryarray=[zip_labels[z] for z in top_zips],
         )
         fig.update_layout(legend_title="", margin=dict(t=10, b=10))
         st.plotly_chart(fig, use_container_width=True)
     else:
         empty_notice()
 
-with chart_col6:
-    st.subheader("Caller Emotion vs. Emotion Validation")
+    render_compliance_section(filtered, key)
+
+    st.header("Caller Behavior")
+
+    st.subheader("Hang-Ups Within Language Group")
     st.caption(
-        "Variables: `caller_emotion` (the caller's baseline emotion level: None, "
-        "Some, A lot), `emotion_validated` (Yes/No — whether the call-taker "
-        "acknowledged/validated the caller's emotion). Bars count `call_id`."
+        "Variables: `lang_group`, `hangup` (Yes/No). Bars count `call_id`. "
+        "Hang-ups are rare in this dataset, so some bars will be thin."
     )
     if total_calls:
         summary = (
-            filtered.dropna(subset=["caller_emotion", "emotion_validated"])
-            .groupby(["caller_emotion", "emotion_validated"])
+            filtered.groupby(["lang_group", "hangup"])
             .size().reset_index(name="count")
         )
+        summary["hangup"] = summary["hangup"].map({"Yes": "Hang Up", "No": "No Hang Up"})
         fig = px.bar(
-            summary, x="caller_emotion", y="count", color="emotion_validated", barmode="group",
-            color_discrete_map=CORAL_TEAL,
-            category_orders={"caller_emotion": ["None", "Some", "A lot"]},
-            labels={"caller_emotion": "", "count": "Calls", "emotion_validated": "Emotion Validated"},
+            summary, x="lang_group", y="count", color="hangup", barmode="group",
+            color_discrete_map={"Hang Up": CORAL, "No Hang Up": TEAL},
+            labels={"lang_group": "", "count": "Calls", "hangup": ""},
         )
         fig.update_layout(legend_title="", margin=dict(t=10, b=10))
         st.plotly_chart(fig, use_container_width=True)
     else:
         empty_notice()
+
+    st.header("Dispatcher Communication")
+    chart_col5, chart_col6 = st.columns(2)
+
+    with chart_col5:
+        st.subheader("Jargon Use vs. Caller Compliance")
+        st.caption(
+            "Variables: `jargon_validation` (whether/how the dispatcher validated jargon "
+            "the caller used: no validation, validated with jargon, or validated without "
+            "jargon), `compliance` (whether the caller followed prearrival instructions). "
+            "Bars count `call_id`. Only calls where prearrival instructions were given "
+            "have a compliance value; see Prearrival Instructions & Compliance above."
+        )
+        if total_calls:
+            summary = (
+                filtered.dropna(subset=["jargon_validation", "compliance"])
+                .groupby(["jargon_validation", "compliance"])
+                .size().reset_index(name="count")
+            )
+            fig = px.bar(
+                summary, x="jargon_validation", y="count", color="compliance", barmode="group",
+                color_discrete_map=COMPLIANCE_COLORS,
+                category_orders={"compliance": ["Compliance", "No compliance"]},
+                labels={"jargon_validation": "", "count": "Calls", "compliance": ""},
+            )
+            fig.update_layout(legend_title="", margin=dict(t=10, b=10))
+            st.plotly_chart(fig, use_container_width=True)
+        else:
+            empty_notice()
+
+    with chart_col6:
+        st.subheader("Caller Emotion vs. Emotion Validation")
+        st.caption(
+            "Variables: `caller_emotion` (the caller's baseline emotion level: None, "
+            "Some, A lot), `emotion_validated` (Yes/No — whether the call-taker "
+            "acknowledged/validated the caller's emotion). Bars count `call_id`."
+        )
+        if total_calls:
+            summary = (
+                filtered.dropna(subset=["caller_emotion", "emotion_validated"])
+                .groupby(["caller_emotion", "emotion_validated"])
+                .size().reset_index(name="count")
+            )
+            fig = px.bar(
+                summary, x="caller_emotion", y="count", color="emotion_validated", barmode="group",
+                color_discrete_map=CORAL_TEAL,
+                category_orders={"caller_emotion": ["None", "Some", "A lot"]},
+                labels={"caller_emotion": "", "count": "Calls", "emotion_validated": "Emotion Validated"},
+            )
+            fig.update_layout(legend_title="", margin=dict(t=10, b=10))
+            st.plotly_chart(fig, use_container_width=True)
+        else:
+            empty_notice()
+
+
+# ---------------------------------------------------------------------------
+# Call-center tabs. Same dashboard behind every tab — only the slice of
+# `base_filtered` passed to render_dashboard() changes.
+# ---------------------------------------------------------------------------
+tab_labels = ["All Call Centers"] + call_centers_all
+tabs = st.tabs(tab_labels)
+for label, tab in zip(tab_labels, tabs):
+    with tab:
+        if label == "All Call Centers":
+            render_dashboard(base_filtered, key="all")
+        else:
+            render_dashboard(
+                base_filtered[base_filtered["call_center"] == label], key=label,
+            )

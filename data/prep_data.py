@@ -22,6 +22,17 @@ CALL_CENTER_MAP = {1: "Valley", 2: "NORCOM", 3: "Verdugo", 4: "Benton/Franklin"}
 YES_NO_MAP = {0: "No", 1: "Yes"}
 LANG_GROUP_MAP = {0: "Unknown", 1: "Spanish", 2: "High-frequency", 3: "Low-frequency"}
 COMPLIANCE_MAP = {0: "No compliance", 1: "Compliance"}
+# Full 5-level coding behind compliance_bin (SPSS `compliance`). Only coded on
+# calls where prearrival instructions (PAI) were given; blank otherwise.
+COMPLIANCE_DETAIL_MAP = {
+    0: "No acknowledgement",
+    1: "Refused",
+    2: "Unable / good reason not to",
+    3: "Says they will follow",
+    4: "Actively following",
+}
+# SPSS `pai_threeway`: what kind of prearrival instructions the call got.
+PREARRIVAL_TYPE_MAP = {0: "None given", 1: "Non-CPR", 2: "CPR"}
 JARGON_VALIDATION_MAP = {0: "No validation", 1: "Validated with jargon", 2: "Validated without jargon"}
 EMOTION_MAP = {0: "None", 1: "Some", 2: "A lot"}
 EMERGENCY_TYPE_MAP = {
@@ -81,6 +92,11 @@ def prep(sav_path: Path) -> pd.DataFrame:
     out["rephrasing_used"] = raw["rephrase_cr"].map(YES_NO_MAP)
     out["emotion_validated"] = raw["emoval_cr"].map(YES_NO_MAP)
     out["emergency_type"] = raw["idc2_new"].map(EMERGENCY_TYPE_MAP)
+
+    # Added Nov 2026 for the compliance section. Kept at the end so the
+    # Google Sheet's existing columns don't shift.
+    out["compliance_detail"] = raw["compliance"].map(COMPLIANCE_DETAIL_MAP)
+    out["prearrival_type"] = raw["pai_threeway"].map(PREARRIVAL_TYPE_MAP)
 
     return out
 
