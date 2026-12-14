@@ -671,7 +671,7 @@ def render_compliance_section(filtered: pd.DataFrame, key: str):
     )
     st.plotly_chart(
         _compliance_rate_chart(pai, compare_by),
-        use_container_width=True, key=f"compliance_rate_{key}",
+        width="stretch", key=f"compliance_rate_{key}",
     )
     if not has_type:
         st.caption(
@@ -694,7 +694,7 @@ def render_compliance_section(filtered: pd.DataFrame, key: str):
     if has_detail and pai["compliance_detail"].notna().any():
         st.plotly_chart(
             _compliance_detail_chart(pai),
-            use_container_width=True, key=f"compliance_detail_{key}",
+            width="stretch", key=f"compliance_detail_{key}",
         )
     else:
         st.caption(
@@ -839,7 +839,7 @@ evidence about which call center performs better.
             labels={"call_center": "", "minutes": "Avg Minutes", "metric": ""},
         )
         fig.update_layout(legend_title="", margin=dict(t=10, b=10))
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, width="stretch")
     else:
         empty_notice()
 
@@ -868,7 +868,7 @@ evidence about which call center performs better.
                 color_discrete_map=CORAL_TEAL,
                 labels={"call_center": "", "interpreter_used": "Interpreter"},
             )
-            st.plotly_chart(fig, use_container_width=True, key=f"interp_by_center_{key}")
+            st.plotly_chart(fig, width="stretch", key=f"interp_by_center_{key}")
         else:
             empty_notice()
 
@@ -894,7 +894,7 @@ evidence about which call center performs better.
                 summary, "call_center", "lang_group", show_pct, barmode="stack",
                 labels={"call_center": "", "lang_group": "Language Group"},
             )
-            st.plotly_chart(fig, use_container_width=True, key=f"lang_by_center_{key}")
+            st.plotly_chart(fig, width="stretch", key=f"lang_by_center_{key}")
         else:
             empty_notice()
 
@@ -917,7 +917,7 @@ evidence about which call center performs better.
                 summary, "lang_group", "emergency_type", show_pct, barmode="stack",
                 labels={"lang_group": "", "emergency_type": "Emergency Type"},
             )
-            st.plotly_chart(fig, use_container_width=True, key=f"emergency_type_{key}")
+            st.plotly_chart(fig, width="stretch", key=f"emergency_type_{key}")
         else:
             empty_notice()
 
@@ -949,7 +949,7 @@ evidence about which call center performs better.
                 color_discrete_sequence=[PURPLE],
             )
             fig.update_layout(margin=dict(t=10, b=10))
-            st.plotly_chart(fig, use_container_width=True)
+            st.plotly_chart(fig, width="stretch")
         else:
             empty_notice()
 
@@ -982,7 +982,7 @@ evidence about which call center performs better.
                 labels={"party": "", "ll_initiation_sec": "Seconds into call"},
             )
             fig.update_layout(showlegend=False, margin=dict(t=10, b=10))
-            st.plotly_chart(fig, use_container_width=True, key=f"ll_initiation_{key}")
+            st.plotly_chart(fig, width="stretch", key=f"ll_initiation_{key}")
             st.caption("  \n".join(
                 f"{g}: median {r.med:.0f} s (IQR {r.q1:.0f} to {r.q3:.0f}), n={int(r.n)}"
                 for g, r in stats.iterrows()
@@ -1019,7 +1019,7 @@ evidence about which call center performs better.
         fig = px.line(weekly, x="call_date", y="calls", labels={"call_date": "", "calls": "Calls"})
         fig.update_traces(line_color=PURPLE)
         fig.update_layout(margin=dict(t=10, b=10))
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, width="stretch")
     else:
         empty_notice()
 
@@ -1054,7 +1054,7 @@ evidence about which call center performs better.
             categoryarray=[zip_labels[z] for z in top_zips],
         )
         fig.update_layout(legend_title="", margin=dict(t=10, b=10))
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, width="stretch")
     else:
         empty_notice()
 
@@ -1076,7 +1076,7 @@ evidence about which call center performs better.
             value=min(20, n_zips), key=f"zip_heatmap_n_{key}",
         ) if n_zips > 1 else 1
         st.plotly_chart(
-            _zip_heatmap(filtered, top_n), use_container_width=True,
+            _zip_heatmap(filtered, top_n), width="stretch",
             key=f"zip_heatmap_{key}",
         )
     else:
@@ -1110,7 +1110,7 @@ evidence about which call center performs better.
         if map_fig is None:
             st.info("No zip codes have a value for this measure in this region.")
         else:
-            st.plotly_chart(map_fig, use_container_width=True, key=f"zip_map_{key}")
+            st.plotly_chart(map_fig, width="stretch", key=f"zip_map_{key}")
             if left_off:
                 st.caption(f"{left_off} zip code(s) are not shown (no value for this measure, or no shape for it).")
     else:
@@ -1136,7 +1136,7 @@ evidence about which call center performs better.
             color_discrete_map={"Hang Up": CORAL, "No Hang Up": TEAL},
             labels={"lang_group": "", "hangup": ""},
         )
-        st.plotly_chart(fig, use_container_width=True, key=f"hangups_{key}")
+        st.plotly_chart(fig, width="stretch", key=f"hangups_{key}")
     else:
         empty_notice()
 
@@ -1164,7 +1164,7 @@ evidence about which call center performs better.
                 category_orders={"compliance": ["Compliance", "No compliance"]},
                 labels={"jargon_validation": "", "compliance": ""},
             )
-            st.plotly_chart(fig, use_container_width=True, key=f"jargon_compliance_{key}")
+            st.plotly_chart(fig, width="stretch", key=f"jargon_compliance_{key}")
         else:
             empty_notice()
 
@@ -1186,7 +1186,7 @@ evidence about which call center performs better.
                 order=["None", "Some", "A lot"], color_discrete_map=CORAL_TEAL,
                 labels={"caller_emotion": "", "emotion_validated": "Emotion Validated"},
             )
-            st.plotly_chart(fig, use_container_width=True, key=f"emotion_validation_{key}")
+            st.plotly_chart(fig, width="stretch", key=f"emotion_validation_{key}")
         else:
             empty_notice()
 
