@@ -60,6 +60,16 @@ EMERGENCY_TYPE_MAP = {
     6: "No or limited information available",
 }
 
+# SPSS `opiin`: who started the Language Line (OPI) connection. Codes 3 and 4
+# are declined attempts, so those calls never reached Language Line.
+LL_INITIATOR_MAP = {
+    0: "No initiation",
+    1: "Caller / RP",
+    2: "Call taker",
+    3: "Caller asked, call taker declined",
+    4: "Call taker offered, caller declined",
+}
+
 TIME_OF_DAY_BINS = [-1, 5, 11, 17, 20, 23]
 TIME_OF_DAY_LABELS = [
     "Overnight (12-6a)",
@@ -113,6 +123,16 @@ def prep(sav_path: Path) -> pd.DataFrame:
     out["compliance_detail"] = raw["compliance"].map(COMPLIANCE_DETAIL_MAP)
     out["prearrival_type"] = raw["pai_threeway"].map(PREARRIVAL_TYPE_MAP)
     out["relationship_group"] = raw["relation"].map(RELATIONSHIP_GROUP_MAP)
+
+    # Added Dec 2026. In the SPSS file `opiacc_ts` is not a clock time: it is the
+    # time into the call (e.g. 00:00:15 = 15 seconds in), stored as a time on
+    # 1899-12-31. That is why it cannot be subtracted from `start_ts`. Checked
+    # against the study's `initiation` coding: every call coded "early (<30 sec)"
+    # has a value of 30 or less, every later one 31 or more.
+    out["ll_initiator"] = raw["opiin"].map(LL_INITIATOR_MAP)
+    out["ll_initiation_sec"] = (
+        raw["opiacc_ts"] - pd.Timestamp("1899-12-31")
+    ).dt.total_seconds()
 
     return out
 

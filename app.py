@@ -81,6 +81,9 @@ SHEETS_SCOPES = [
 
 
 NUMERIC_COLUMNS = ["interpreter_connect_min", "response_time_min", "onscene_time_min"]
+# Newer columns the Google Sheet may not have yet; the charts that use them
+# show a note instead of crashing when they're missing.
+OPTIONAL_NUMERIC_COLUMNS = ["ll_initiation_sec"]
 
 
 def _clean_zip(series: pd.Series) -> pd.Series:
@@ -100,6 +103,9 @@ def _normalize(df: pd.DataFrame) -> pd.DataFrame:
     df["call_date"] = pd.to_datetime(df["call_date"])
     for col in NUMERIC_COLUMNS:
         df[col] = pd.to_numeric(df[col], errors="coerce")
+    for col in OPTIONAL_NUMERIC_COLUMNS:
+        if col in df.columns:
+            df[col] = pd.to_numeric(df[col], errors="coerce")
     return df
 
 
@@ -835,6 +841,48 @@ evidence about which call center performs better.
             st.plotly_chart(fig, use_container_width=True)
         else:
             empty_notice()
+
+    st.subheader("Time to Language Line Initiation by Initiating Party")
+    st.caption(
+        "How many seconds into the call Language Line was requested (`ll_initiation_sec`), "
+        "split by who started it (`ll_initiator`): the caller / responsible party, or the "
+        "call taker. Boxes show the median and IQR; dots are individual calls. Only calls "
+        "that actually reached Language Line are included. Attempts that were declined "
+        "never connected and have no initiation time.\n\n"
+        "Variables: `ll_initiator`, `ll_initiation_sec` (the SPSS `opiin` and `opiacc_ts` "
+        "fields; see the data dictionary for how the time was derived)."
+    )
+    if "ll_initiator" in filtered.columns and "ll_initiation_sec" in filtered.columns:
+        init = filtered[
+            filtered["ll_initiator"].isin(["Caller / RP", "Call taker"])
+            & filtered["ll_initiation_sec"].notna()
+        ]
+        if len(init):
+            stats = init.groupby("ll_initiator")["ll_initiation_sec"].agg(
+                n="count", med="median",
+                q1=lambda x: x.quantile(0.25), q3=lambda x: x.quantile(0.75),
+            )
+            tick = {g: f"{g} (n={int(r.n)})" for g, r in stats.iterrows()}
+            init = init.assign(party=init["ll_initiator"].map(tick))
+            fig = px.box(
+                init, x="party", y="ll_initiation_sec", color="ll_initiator", points="all",
+                category_orders={"party": [tick[g] for g in ["Caller / RP", "Call taker"] if g in tick]},
+                color_discrete_map={"Caller / RP": PURPLE, "Call taker": LAVENDER},
+                labels={"party": "", "ll_initiation_sec": "Seconds into call"},
+            )
+            fig.update_layout(showlegend=False, margin=dict(t=10, b=10))
+            st.plotly_chart(fig, use_container_width=True, key=f"ll_initiation_{key}")
+            st.caption("  \n".join(
+                f"{g}: median {r.med:.0f} s (IQR {r.q1:.0f} to {r.q3:.0f}), n={int(r.n)}"
+                for g, r in stats.iterrows()
+            ))
+        else:
+            empty_notice()
+    else:
+        st.caption(
+            "Not available yet: add the `ll_initiator` and `ll_initiation_sec` columns to the "
+            "Google Sheet (re-run `data/prep_data.py` and re-import `calls.csv`)."
+        )
 
     st.header("Response Patterns")
     st.caption(
