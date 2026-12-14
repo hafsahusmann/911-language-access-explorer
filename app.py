@@ -66,6 +66,57 @@ st.markdown(
         font-size: 0.8rem;
         opacity: 0.9;
     }}
+    /* Top summary numbers: deliberately quieter than the call center tabs. */
+    .kpi-quiet {{
+        border: 1px solid rgba(134, 83, 145, 0.35);
+        border-radius: 8px;
+        padding: 0.6rem 0.9rem;
+        display: flex;
+        flex-direction: column;
+        gap: 0.1rem;
+    }}
+    .kpi-quiet .value {{
+        font-size: 1.35rem;
+        font-weight: 650;
+        line-height: 1.2;
+        color: {PURPLE};
+    }}
+    .kpi-quiet .label {{
+        font-size: 0.78rem;
+        opacity: 0.7;
+    }}
+    .nav-label {{
+        font-size: 0.72rem;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        opacity: 0.7;
+        margin: 0 0 0.45rem 0;
+    }}
+    .showing {{
+        font-size: 0.85rem;
+        opacity: 0.8;
+        margin: 0.2rem 0 0.4rem 0;
+    }}
+    /* Call center tabs as large pills (the only st.tabs on the page). */
+    [data-testid="stTab"] {{
+        border: 1.5px solid {PURPLE};
+        border-radius: 999px;
+        padding: 0.55rem 1.1rem;
+        height: auto;
+    }}
+    [data-testid="stTab"] p {{
+        font-size: 1rem;
+        font-weight: 600;
+    }}
+    [data-testid="stTab"][aria-selected="true"] {{
+        background-color: {PURPLE};
+    }}
+    [data-testid="stTab"][aria-selected="true"] p {{
+        color: white;
+    }}
+    @media (prefers-color-scheme: dark) {{
+        .kpi-quiet .value {{ color: {LAVENDER}; }}
+    }}
     </style>
     """,
     unsafe_allow_html=True,
@@ -708,22 +759,23 @@ def render_compliance_section(filtered: pd.DataFrame, key: str):
 # chart, filter, and caption is identical across tabs; only which rows get
 # passed in as `filtered` changes (all centers, or just the active tab's).
 # ---------------------------------------------------------------------------
-def render_dashboard(filtered: pd.DataFrame, key: str = "all"):
+def render_dashboard(filtered: pd.DataFrame, key: str = "all", label: str = "All Call Centers"):
     total_calls = len(filtered)
     pct_interp = (filtered["interpreter_used"].eq("Yes").mean() * 100) if total_calls else 0
     # interpreter_connect_min = OPI connection time minus access time — the full
     # time a caller/PST spent on hold waiting for an interpreter (system delay).
     avg_system_delay = filtered["interpreter_connect_min"].mean() if total_calls else 0
 
+    st.markdown(f'<p class="showing">Showing <b>{label}</b></p>', unsafe_allow_html=True)
     c1, c2, c3 = st.columns(3)
-    for col, value, label in zip(
+    for col, value, card_label in zip(
         [c1, c2, c3],
         [f"{total_calls:,}", f"{pct_interp:.0f}%", f"{avg_system_delay:.1f} min"],
         ["Total Calls", "Interpreter Use", "Avg System Delay"],
     ):
         col.markdown(
-            f'<div class="stat-card"><div class="value">{value}</div>'
-            f'<div class="label">{label}</div></div>',
+            f'<div class="kpi-quiet"><span class="value">{value}</span>'
+            f'<span class="label">{card_label}</span></div>',
             unsafe_allow_html=True,
         )
 
@@ -1196,12 +1248,24 @@ evidence about which call center performs better.
 # `base_filtered` passed to render_dashboard() changes.
 # ---------------------------------------------------------------------------
 tab_labels = ["All Call Centers"] + call_centers_all
-tabs = st.tabs(tab_labels)
+# Counts in the labels are study totals (not the filtered counts) on purpose:
+# Streamlit remembers the selected tab by its label, so a label that changed with
+# the sidebar filters would bounce the selection back to the first tab.
+center_counts = df["call_center"].value_counts()
+tab_titles = [f"All Call Centers  ·  {len(df):,}"] + [
+    f"{c}  ·  {int(center_counts.get(c, 0)):,}" for c in call_centers_all
+]
+st.markdown('<p class="nav-label">Browse by call center</p>', unsafe_allow_html=True)
+# on_change="rerun" makes tabs lazy: only the selected tab's charts are built,
+# instead of all five tabs' charts on every run.
+tabs = st.tabs(tab_titles, on_change="rerun", key="center_tab")
 for label, tab in zip(tab_labels, tabs):
+    if not tab.open:
+        continue
     with tab:
         if label == "All Call Centers":
-            render_dashboard(base_filtered, key="all")
+            render_dashboard(base_filtered, key="all", label=label)
         else:
             render_dashboard(
-                base_filtered[base_filtered["call_center"] == label], key=label,
+                base_filtered[base_filtered["call_center"] == label], key=label, label=label,
             )
