@@ -247,6 +247,48 @@ def empty_notice():
     st.info("No calls match the current filters.")
 
 
+def _zip_heatmap(filtered: pd.DataFrame, top_n: int):
+    """Grid of the `top_n` highest-volume zip codes (rows) by measures
+    (columns). Each column is shaded on its own min-max scale, so colors compare
+    zip codes within a measure; the printed numbers are the real values."""
+    g = filtered.dropna(subset=["zip_code"]).groupby("zip_code")
+    m = pd.DataFrame({
+        "Calls": g["call_id"].count(),
+        "% LL calls": g["interpreter_used"].apply(lambda x: (x == "Yes").mean() * 100),
+        "System delay (min)": g["interpreter_connect_min"].mean(),
+        "Dispatch (min)": g["response_time_min"].mean(),
+        "Onscene (min)": g["onscene_time_min"].mean(),
+        "% hang-ups": g["hangup"].apply(lambda x: (x == "Yes").mean() * 100),
+    })
+    m = m.sort_values("Calls", ascending=False).head(top_n)
+    if m.empty:
+        return None
+    span = (m.max() - m.min()).replace(0, float("nan"))
+    shade = ((m - m.min()) / span).fillna(0.5)
+    pct_cols = {"% LL calls", "% hang-ups"}
+    text = m.copy().astype(object)
+    for col in m.columns:
+        for z, v in m[col].items():
+            if pd.isna(v):
+                text.loc[z, col] = "–"
+            elif col == "Calls":
+                text.loc[z, col] = f"{int(v)}"
+            elif col in pct_cols:
+                text.loc[z, col] = f"{v:.0f}%"
+            else:
+                text.loc[z, col] = f"{v:.1f}"
+    fig = go.Figure(go.Heatmap(
+        z=shade.to_numpy(), x=list(m.columns), y=list(m.index.astype(str)),
+        text=text.to_numpy(), texttemplate="%{text}",
+        colorscale=[[0, "#F3EAF5"], [1, PURPLE]], showscale=False, xgap=2, ygap=2,
+        hoverinfo="skip",
+    ))
+    fig.update_yaxes(autorange="reversed", type="category", title="")
+    fig.update_xaxes(side="top", title="")
+    fig.update_layout(margin=dict(t=10, b=10), height=max(260, 28 * len(m) + 70))
+    return fig
+
+
 VIEW_COUNTS = "Number of calls"
 VIEW_PCT = "% within group"
 
@@ -836,6 +878,30 @@ evidence about which call center performs better.
         )
         fig.update_layout(legend_title="", margin=dict(t=10, b=10))
         st.plotly_chart(fig, use_container_width=True)
+    else:
+        empty_notice()
+
+    st.subheader("Zip Code Heat Map")
+    st.caption(
+        "One row per zip code (highest-volume first), one column per measure. Each column "
+        "is shaded on its own scale (darker = higher within that column), and the numbers "
+        "are the actual values. Not a geographic map. Zip codes with few calls give "
+        "unstable averages; check the Calls column.\n\n"
+        "Variables: `zip_code`; Calls = count of `call_id`; % LL calls = share of "
+        "`interpreter_used` = \"Yes\"; System delay = mean `interpreter_connect_min` (LL "
+        "calls only); Dispatch = mean `response_time_min`; Onscene = mean "
+        "`onscene_time_min`; % hang-ups = share of `hangup` = \"Yes\"."
+    )
+    n_zips = filtered["zip_code"].nunique()
+    if n_zips:
+        top_n = st.slider(
+            "Zip codes to show", min_value=1, max_value=min(40, n_zips),
+            value=min(20, n_zips), key=f"zip_heatmap_n_{key}",
+        ) if n_zips > 1 else 1
+        st.plotly_chart(
+            _zip_heatmap(filtered, top_n), use_container_width=True,
+            key=f"zip_heatmap_{key}",
+        )
     else:
         empty_notice()
 
