@@ -6,6 +6,7 @@ Runs on the real, de-identified dataset exported from the study's SPSS file
 (see data/prep_data.py to regenerate data/calls.csv from a new .sav export).
 """
 
+import json
 import math
 from pathlib import Path
 
@@ -280,34 +281,96 @@ def load_zip_centroids() -> pd.DataFrame:
 
 MAP_MEASURES = ["% LL calls", "System delay (min)", "Dispatch (min)", "Onscene (min)",
                 "% hang-ups", "Calls"]
+MAP_STYLE_SHADED = "Shaded zip code areas"
+MAP_STYLE_BUBBLES = "Bubbles"
+REGION_ALL = "All areas in the data"
 
 
-def _zip_map(filtered: pd.DataFrame, measure: str):
-    """Map with one bubble per zip code: size = number of calls, color = `measure`.
+@st.cache_resource
+def load_zip_boundaries() -> dict:
+    """Zip code boundary shapes for California and Washington, keyed by zip code.
+    Simplified from the Census Bureau's 2020 cartographic boundary file (public
+    geography, not study data). Zip codes outside CA/WA have no shape here."""
+    path = Path(__file__).parent / "data" / "zip_boundaries_ca_wa.geojson"
+    with open(path) as f:
+        return {ft["properties"]["zip_code"]: ft for ft in json.load(f)["features"]}
+
+
+def zip_state(zip_code: str) -> str:
+    """State from the zip code's first three digits (USPS ranges)."""
+    prefix = int(zip_code[:3])
+    if 900 <= prefix <= 961:
+        return "California"
+    if 980 <= prefix <= 994:
+        return "Washington"
+    return "Other"
+
+
+def scope_to_region(filtered: pd.DataFrame, region: str) -> pd.DataFrame:
+    if region == REGION_ALL:
+        return filtered
+    if region in ("California", "Washington", "Other"):
+        return filtered[filtered["zip_code"].map(lambda z: isinstance(z, str) and zip_state(z) == region)]
+    return filtered[filtered["call_center"] == region.removeprefix("Area served by ")]
+
+
+def region_options(filtered: pd.DataFrame) -> list:
+    """Presets worth offering for the calls in view: each state, and each call
+    center's area, when there is more than one of them."""
+    zips = filtered["zip_code"].dropna()
+    states = sorted({zip_state(z) for z in zips})
+    centers = sorted(filtered["call_center"].dropna().unique())
+    return (
+        [REGION_ALL]
+        + (states if len(states) > 1 else [])
+        + ([f"Area served by {c}" for c in centers] if len(centers) > 1 else [])
+    )
+
+
+def _zip_map(filtered: pd.DataFrame, measure: str, style: str):
+    """Zip code map. Shaded: each zip code's area is colored by `measure`.
+    Bubbles: one bubble per zip code, size = calls, color = `measure`.
     Returns (figure or None, number of zip codes left off the map)."""
     m = _zip_metrics(filtered).reset_index().merge(
         load_zip_centroids(), on="zip_code", how="left"
     )
-    no_location = int(m["lat"].isna().sum())
-    no_value = int(m[measure].isna().sum())
+    shapes = load_zip_boundaries()
+    if style == MAP_STYLE_SHADED:
+        m = m[m["zip_code"].isin(shapes)]
+        left_off = len(_zip_metrics(filtered)) - len(m)
+    else:
+        left_off = int(m["lat"].isna().sum())
+    left_off += int(m[measure].isna().sum())
     m = m.dropna(subset=["lat", "lon", measure])
     if m.empty:
-        return None, no_location + no_value
+        return None, left_off
     lat_span = m["lat"].max() - m["lat"].min()
     lon_span = (m["lon"].max() - m["lon"].min()) * math.cos(math.radians(m["lat"].mean()))
     zoom = max(3.0, min(11.0, math.log2(360 / max(lat_span, lon_span, 0.05)) - 0.8))
+    center = dict(lat=m["lat"].mean(), lon=m["lon"].mean())
+    scale = [[0, "#E3C7E9"], [1, "#4B1F57"]]
     hover = {c: ":.1f" for c in MAP_MEASURES if c != "Calls"}
     hover.update({"Calls": True, "lat": False, "lon": False})
-    fig = px.scatter_map(
-        m, lat="lat", lon="lon", size="Calls", color=measure, hover_name="zip_code",
-        hover_data=hover, size_max=28, zoom=zoom,
-        center=dict(lat=m["lat"].mean(), lon=m["lon"].mean()),
-        color_continuous_scale=[[0, "#E3C7E9"], [1, "#4B1F57"]],
-        map_style="carto-positron",
-    )
-    fig.update_traces(marker=dict(opacity=0.8))
+    if style == MAP_STYLE_SHADED:
+        # Only ship the shapes being drawn, not all of CA and WA, to keep the page light.
+        geojson = {"type": "FeatureCollection",
+                   "features": [shapes[z] for z in m["zip_code"]]}
+        fig = px.choropleth_map(
+            m, geojson=geojson, locations="zip_code", featureidkey="properties.zip_code",
+            color=measure, hover_name="zip_code", hover_data=hover,
+            color_continuous_scale=scale, opacity=0.8, zoom=zoom, center=center,
+            map_style="carto-positron",
+        )
+        fig.update_traces(marker_line_width=0.4, marker_line_color="white")
+    else:
+        fig = px.scatter_map(
+            m, lat="lat", lon="lon", size="Calls", color=measure, hover_name="zip_code",
+            hover_data=hover, size_max=28, zoom=zoom, center=center,
+            color_continuous_scale=scale, map_style="carto-positron",
+        )
+        fig.update_traces(marker=dict(opacity=0.8))
     fig.update_layout(margin=dict(t=0, b=0, l=0, r=0), height=520)
-    return fig, no_location + no_value
+    return fig, left_off
 
 
 def _zip_heatmap(filtered: pd.DataFrame, top_n: int):
@@ -1021,25 +1084,35 @@ evidence about which call center performs better.
 
     st.subheader("Zip Code Map")
     st.caption(
-        "Each bubble is a zip code, placed at the center of that zip code's area. Bubble "
-        "size = number of calls; color = the measure picked below (darker = higher). "
-        "Zip codes with few calls give unstable averages, so look at bubble size too. "
-        "Hover for the exact values. Zip codes with no value for the chosen measure "
-        "(for example no LL calls, so no system delay) are left off the map.\n\n"
-        "Variables: `zip_code` (matched to zip code center points from the Census "
-        "Bureau's 2023 Gazetteer file), plus the same measures as the grid above."
+        "Shaded: each zip code's area is colored by the chosen measure (darker = higher). "
+        "Bubbles: each zip code is a dot at the center of its area, sized by number of "
+        "calls. Zip codes with few calls give unstable averages, so hover to see the call "
+        "count (shown on both views). Zip codes with no value for the chosen measure (for "
+        "example no LL calls, so no system delay) are left off. Shaded areas are drawn "
+        "from Census Bureau boundaries for California and Washington zip codes only; "
+        "use Bubbles for a zip code elsewhere. The region menu only changes this map, "
+        "not the rest of the page.\n\n"
+        "Variables: `zip_code` (matched to Census Bureau zip code boundaries and center "
+        "points), plus the same measures as the grid above."
     )
     if filtered["zip_code"].notna().any():
-        map_measure = st.selectbox(
-            "Color bubbles by", MAP_MEASURES, key=f"zip_map_measure_{key}",
+        mc1, mc2, mc3 = st.columns(3)
+        map_style = mc1.radio(
+            "Map style", [MAP_STYLE_SHADED, MAP_STYLE_BUBBLES], key=f"zip_map_style_{key}",
         )
-        map_fig, left_off = _zip_map(filtered, map_measure)
+        map_measure = mc2.selectbox(
+            "Color by", MAP_MEASURES, key=f"zip_map_measure_{key}",
+        )
+        region = mc3.selectbox(
+            "Region", region_options(filtered), key=f"zip_map_region_{key}",
+        )
+        map_fig, left_off = _zip_map(scope_to_region(filtered, region), map_measure, map_style)
         if map_fig is None:
-            st.info("No zip codes have a value for this measure in the current filter.")
+            st.info("No zip codes have a value for this measure in this region.")
         else:
             st.plotly_chart(map_fig, use_container_width=True, key=f"zip_map_{key}")
             if left_off:
-                st.caption(f"{left_off} zip code(s) are not shown (no value for this measure).")
+                st.caption(f"{left_off} zip code(s) are not shown (no value for this measure, or no shape for it).")
     else:
         empty_notice()
 

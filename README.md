@@ -54,10 +54,13 @@ Never commit `.streamlit/secrets.toml` or a service-account JSON key.
   times, jargon vs compliance, emotion validation, emergency type, system delay, time to
   Language Line initiation by initiating party (caller/RP vs. call taker), and a zip code
   heat map (a grid of zip codes by calls, % LL, system delay, dispatch, onscene, % hang-ups)
-  and a zip code map (one bubble per zip code, sized by calls and colored by a chosen
-  measure). The map places each zip code at its center point using
-  `data/zip_centroids.csv`, the Census Bureau's public 2023 Gazetteer zip code file
-  (zip, lat, lon). It contains no study data.
+  and a zip code map, either shaded zip code areas or bubbles (sized by calls), colored by
+  a chosen measure, with a Region menu that zooms the map to a state or a call center's
+  area (the menu only affects the map). The map uses two public Census Bureau files in
+  `data/`, which contain no study data: `zip_centroids.csv` (center point of every US zip
+  code, 2023 Gazetteer) and `zip_boundaries_ca_wa.geojson` (simplified zip code
+  boundaries for California and Washington, 2020 cartographic boundary file). Shaded
+  areas only exist for CA/WA zip codes; bubbles work for any zip code.
 - There is no raw-data table or CSV download in the app; the data stays in the private Sheet.
 
 ## Refreshing the data
