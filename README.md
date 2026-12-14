@@ -30,7 +30,14 @@ Never commit `.streamlit/secrets.toml` or a service-account JSON key.
 
 - **Stat cards:** total calls, interpreter use %, average system delay (OPI connection
   time minus access time — the full time spent on hold waiting for an interpreter).
-- **Filters:** call center, date range, interpreter used, language group, zip code, time of day.
+- **Call center tabs:** the whole dashboard is repeated under an "All Call Centers" tab and
+  one tab per center. Every chart is identical; each tab only changes which calls it is
+  built from.
+- **Filters (sidebar, shared by every tab):** date range, interpreter used, language group,
+  zip code, time of day.
+- **Counts vs. %:** a toggle at the top of each tab switches the category bar charts
+  (interpreter use, language groups, emergency type, hang-ups, jargon vs. compliance,
+  emotion validation) between call counts and % of calls within each group.
 - **Call Center Detail:** per-center stat cards (calls, LL use %, system delay/response/
   onscene times) and a response/onscene time comparison chart, with an expander stating
   the sampling context (purposive sampling, LL oversampling at Verdugo, Benton/Franklin's
@@ -40,11 +47,15 @@ Never commit `.streamlit/secrets.toml` or a service-account JSON key.
 - **Prearrival Instructions & Compliance:** how many calls got prearrival instructions
   (PAI), % of those where the caller complied for LL vs. No LL calls (with 95% Wilson
   confidence intervals and n on every bar), switchable by prearrival type (CPR vs.
-  non-CPR), language group, or call center, plus the full 5-level compliance breakdown.
+  non-CPR), relationship to patient, language group, or call center, plus the full
+  5-level compliance breakdown.
   Compliance is only coded when PAI were given, so calls with PAI are the denominator.
 - **Charts:** interpreter use, weekly volume, language groups, hang-ups, response/onscene
-  times, jargon vs compliance, emotion validation, emergency type, system delay.
-- **Filtered data table** with CSV download of the current filter view.
+  times, jargon vs compliance, emotion validation, emergency type, system delay, time to
+  Language Line initiation by initiating party (caller/RP vs. call taker), and a zip code
+  heat map (zip codes by calls, % LL, system delay, dispatch, onscene, % hang-ups; a grid,
+  not a geographic map).
+- There is no raw-data table or CSV download in the app; the data stays in the private Sheet.
 
 ## Refreshing the data
 
@@ -54,12 +65,24 @@ Raw SPSS (`.sav`) stays offline / off-repo (see `.gitignore`). To refresh the Sh
 python data/prep_data.py path/to/new_file.sav
 ```
 
-That writes a local `data/calls.csv` (also gitignored). As of Nov 2026 it includes two
-extra columns at the end, `compliance_detail` and `prearrival_type`, used by the
-compliance section. If the Sheet doesn't have them yet, the app still runs and skips the
-parts that need them. Re-import that CSV into the
-Google Sheet tab (or overwrite the tab). The live app picks up changes on the next
-cache refresh (about 5 minutes), or after a redeploy.
+That writes a local `data/calls.csv` (also gitignored). Columns added since the first
+version are appended at the end so the Sheet's existing columns don't shift:
+
+| Added | Columns | Used by |
+|---|---|---|
+| Nov 2026 | `compliance_detail`, `prearrival_type` | Prearrival Instructions & Compliance |
+| Dec 2026 | `relationship_group` | Compliance, compared by relationship to patient |
+| Dec 2026 | `ll_initiator`, `ll_initiation_sec` | Time to Language Line initiation chart |
+
+If the Sheet doesn't have a column yet, the app still runs and shows a note where the
+chart would be. Re-import the new `calls.csv` into the Google Sheet tab (or overwrite the
+tab). The live app picks up changes on the next cache refresh (about 5 minutes), or after
+a redeploy.
+
+`ll_initiation_sec` comes from the SPSS `opiacc_ts` field, which is the time *into the
+call* (stored as a time on 1899-12-31), not a clock time, so it is not subtracted from
+`start_ts`. This was checked against the study's `initiation` coding (calls coded "early,
+<30 sec" are all 30 seconds or less).
 
 ## Streamlit Cloud setup checklist
 
