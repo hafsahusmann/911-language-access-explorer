@@ -247,6 +247,41 @@ def empty_notice():
     st.info("No calls match the current filters.")
 
 
+VIEW_COUNTS = "Number of calls"
+VIEW_PCT = "% within group"
+
+
+def count_bar(summary, x, color, show_pct, *, barmode, order=None,
+              color_discrete_map=None, category_orders=None, labels=None):
+    """Bar chart of `summary` (columns: x, color, count) as call counts, or as
+    the % of calls within each x category so groups of different sizes can be
+    compared. In % mode each x label also shows that group's n."""
+    s = summary.copy()
+    totals = s.groupby(x)["count"].sum()
+    if order is None:
+        order = list(dict.fromkeys(s[x]))
+    order = [o for o in order if o in totals.index]
+    if show_pct:
+        s["value"] = s["count"] / s[x].map(totals) * 100
+        tick = {k: f"{k} (n={totals[k]:,})" for k in totals.index}
+        s[x] = s[x].map(tick)
+        order = [tick[o] for o in order]
+    else:
+        s["value"] = s["count"]
+    fig = px.bar(
+        s, x=x, y="value", color=color, barmode=barmode,
+        color_discrete_map=color_discrete_map,
+        category_orders={**(category_orders or {}), x: order},
+        hover_data={"count": True, "value": ":.1f" if show_pct else False},
+        labels={**(labels or {}), "value": "% of calls in group" if show_pct else "Calls",
+                "count": "Calls"},
+    )
+    if show_pct:
+        fig.update_yaxes(ticksuffix="%", range=[0, 100])
+    fig.update_layout(legend_title="", margin=dict(t=10, b=10))
+    return fig
+
+
 # ---------------------------------------------------------------------------
 # Prearrival Instructions & Compliance
 #
@@ -522,6 +557,16 @@ def render_dashboard(filtered: pd.DataFrame, key: str = "all"):
         "the minutes a caller/PST spent on hold waiting for an interpreter to pick up)."
     )
 
+    view_mode = st.radio(
+        "Bar charts that group calls by category (interpreter use, language groups, "
+        "emergency type, hang-ups, jargon, emotion) show:",
+        options=[VIEW_COUNTS, VIEW_PCT], horizontal=True, key=f"view_mode_{key}",
+        help="% within group divides each bar by the total calls in its x-axis group, "
+             "so groups of different sizes can be compared. Hover a bar for the raw "
+             "count; the group's n is shown in its axis label.",
+    )
+    show_pct = view_mode == VIEW_PCT
+
     st.write("")
 
     # -----------------------------------------------------------------------
@@ -634,20 +679,19 @@ evidence about which call center performs better.
             "purposefully oversampled from Benton/Franklin and Verdugo. Similarly, high "
             "acuity BLS calls were included in the NORCOM sample to increase the "
             "proportion of Language Line calls from that site.\n\n"
-            "Variables: `call_center`, `interpreter_used` (Yes/No). Bars count `call_id`."
+            "Variables: `call_center`, `interpreter_used` (Yes/No). Bars count `call_id` (or show % within group; see the toggle above the charts)."
         )
         if total_calls:
             summary = (
                 filtered.groupby(["call_center", "interpreter_used"])
                 .size().reset_index(name="count")
             )
-            fig = px.bar(
-                summary, x="call_center", y="count", color="interpreter_used", barmode="group",
+            fig = count_bar(
+                summary, "call_center", "interpreter_used", show_pct, barmode="group",
                 color_discrete_map=CORAL_TEAL,
-                labels={"call_center": "", "count": "Calls", "interpreter_used": "Interpreter"},
+                labels={"call_center": "", "interpreter_used": "Interpreter"},
             )
-            fig.update_layout(legend_title="", margin=dict(t=10, b=10))
-            st.plotly_chart(fig, use_container_width=True)
+            st.plotly_chart(fig, use_container_width=True, key=f"interp_by_center_{key}")
         else:
             empty_notice()
 
@@ -662,19 +706,18 @@ evidence about which call center performs better.
             "Creole, Dari, Farsi, French, Japanese, Korean, Nepali, Pashto, Persian, "
             "Portuguese, Punjabi, Somali, Thai, Tigrinya, and Ukrainian.\n\n"
             "Variables: `call_center`, `lang_group` (Spanish / High-frequency / "
-            "Low-frequency / Unknown). Bars count `call_id`."
+            "Low-frequency / Unknown). Bars count `call_id` (or show % within group; see the toggle above the charts)."
         )
         if total_calls:
             summary = (
                 filtered.groupby(["call_center", "lang_group"])
                 .size().reset_index(name="count")
             )
-            fig = px.bar(
-                summary, x="call_center", y="count", color="lang_group", barmode="stack",
-                labels={"call_center": "", "count": "Calls", "lang_group": "Language Group"},
+            fig = count_bar(
+                summary, "call_center", "lang_group", show_pct, barmode="stack",
+                labels={"call_center": "", "lang_group": "Language Group"},
             )
-            fig.update_layout(legend_title="", margin=dict(t=10, b=10))
-            st.plotly_chart(fig, use_container_width=True)
+            st.plotly_chart(fig, use_container_width=True, key=f"lang_by_center_{key}")
         else:
             empty_notice()
 
@@ -684,7 +727,7 @@ evidence about which call center performs better.
         st.subheader("Emergency Type Within Language Group")
         st.caption(
             "Variables: `lang_group`, `emergency_type` (the call's final incident/type "
-            "code — e.g. respiratory distress, cardiac arrest). Bars count `call_id`; "
+            "code — e.g. respiratory distress, cardiac arrest). Bars count `call_id` (or show % within group; see the toggle above the charts); "
             "calls with no recorded `emergency_type` are dropped."
         )
         if total_calls:
@@ -693,12 +736,11 @@ evidence about which call center performs better.
                 .groupby(["lang_group", "emergency_type"])
                 .size().reset_index(name="count")
             )
-            fig = px.bar(
-                summary, x="lang_group", y="count", color="emergency_type", barmode="stack",
-                labels={"lang_group": "", "count": "Calls", "emergency_type": "Emergency Type"},
+            fig = count_bar(
+                summary, "lang_group", "emergency_type", show_pct, barmode="stack",
+                labels={"lang_group": "", "emergency_type": "Emergency Type"},
             )
-            fig.update_layout(legend_title="", margin=dict(t=10, b=10))
-            st.plotly_chart(fig, use_container_width=True)
+            st.plotly_chart(fig, use_container_width=True, key=f"emergency_type_{key}")
         else:
             empty_notice()
 
@@ -803,7 +845,7 @@ evidence about which call center performs better.
 
     st.subheader("Hang-Ups Within Language Group")
     st.caption(
-        "Variables: `lang_group`, `hangup` (Yes/No). Bars count `call_id`. "
+        "Variables: `lang_group`, `hangup` (Yes/No). Bars count `call_id` (or show % within group; see the toggle above the charts). "
         "Hang-ups are rare in this dataset, so some bars will be thin."
     )
     if total_calls:
@@ -812,13 +854,12 @@ evidence about which call center performs better.
             .size().reset_index(name="count")
         )
         summary["hangup"] = summary["hangup"].map({"Yes": "Hang Up", "No": "No Hang Up"})
-        fig = px.bar(
-            summary, x="lang_group", y="count", color="hangup", barmode="group",
+        fig = count_bar(
+            summary, "lang_group", "hangup", show_pct, barmode="group",
             color_discrete_map={"Hang Up": CORAL, "No Hang Up": TEAL},
-            labels={"lang_group": "", "count": "Calls", "hangup": ""},
+            labels={"lang_group": "", "hangup": ""},
         )
-        fig.update_layout(legend_title="", margin=dict(t=10, b=10))
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, use_container_width=True, key=f"hangups_{key}")
     else:
         empty_notice()
 
@@ -831,7 +872,7 @@ evidence about which call center performs better.
             "Variables: `jargon_validation` (whether/how the dispatcher validated jargon "
             "the caller used: no validation, validated with jargon, or validated without "
             "jargon), `compliance` (whether the caller followed prearrival instructions). "
-            "Bars count `call_id`. Only calls where prearrival instructions were given "
+            "Bars count `call_id` (or show % within group; see the toggle above the charts). Only calls where prearrival instructions were given "
             "have a compliance value; see Prearrival Instructions & Compliance above."
         )
         if total_calls:
@@ -840,14 +881,13 @@ evidence about which call center performs better.
                 .groupby(["jargon_validation", "compliance"])
                 .size().reset_index(name="count")
             )
-            fig = px.bar(
-                summary, x="jargon_validation", y="count", color="compliance", barmode="group",
+            fig = count_bar(
+                summary, "jargon_validation", "compliance", show_pct, barmode="group",
                 color_discrete_map=COMPLIANCE_COLORS,
                 category_orders={"compliance": ["Compliance", "No compliance"]},
-                labels={"jargon_validation": "", "count": "Calls", "compliance": ""},
+                labels={"jargon_validation": "", "compliance": ""},
             )
-            fig.update_layout(legend_title="", margin=dict(t=10, b=10))
-            st.plotly_chart(fig, use_container_width=True)
+            st.plotly_chart(fig, use_container_width=True, key=f"jargon_compliance_{key}")
         else:
             empty_notice()
 
@@ -856,7 +896,7 @@ evidence about which call center performs better.
         st.caption(
             "Variables: `caller_emotion` (the caller's baseline emotion level: None, "
             "Some, A lot), `emotion_validated` (Yes/No — whether the call-taker "
-            "acknowledged/validated the caller's emotion). Bars count `call_id`."
+            "acknowledged/validated the caller's emotion). Bars count `call_id` (or show % within group; see the toggle above the charts)."
         )
         if total_calls:
             summary = (
@@ -864,14 +904,12 @@ evidence about which call center performs better.
                 .groupby(["caller_emotion", "emotion_validated"])
                 .size().reset_index(name="count")
             )
-            fig = px.bar(
-                summary, x="caller_emotion", y="count", color="emotion_validated", barmode="group",
-                color_discrete_map=CORAL_TEAL,
-                category_orders={"caller_emotion": ["None", "Some", "A lot"]},
-                labels={"caller_emotion": "", "count": "Calls", "emotion_validated": "Emotion Validated"},
+            fig = count_bar(
+                summary, "caller_emotion", "emotion_validated", show_pct, barmode="group",
+                order=["None", "Some", "A lot"], color_discrete_map=CORAL_TEAL,
+                labels={"caller_emotion": "", "emotion_validated": "Emotion Validated"},
             )
-            fig.update_layout(legend_title="", margin=dict(t=10, b=10))
-            st.plotly_chart(fig, use_container_width=True)
+            st.plotly_chart(fig, use_container_width=True, key=f"emotion_validation_{key}")
         else:
             empty_notice()
 
