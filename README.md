@@ -53,8 +53,11 @@ Never commit `.streamlit/secrets.toml` or a service-account JSON key.
 - **Charts:** interpreter use, weekly volume, language groups, hang-ups, response/onscene
   times, jargon vs compliance, emotion validation, emergency type, system delay, time to
   Language Line initiation by initiating party (caller/RP vs. call taker), and a zip code
-  heat map (zip codes by calls, % LL, system delay, dispatch, onscene, % hang-ups; a grid,
-  not a geographic map).
+  heat map (a grid of zip codes by calls, % LL, system delay, dispatch, onscene, % hang-ups)
+  and a zip code map (one bubble per zip code, sized by calls and colored by a chosen
+  measure). The map places each zip code at its center point using
+  `data/zip_centroids.csv`, the Census Bureau's public 2023 Gazetteer zip code file
+  (zip, lat, lon). It contains no study data.
 - There is no raw-data table or CSV download in the app; the data stays in the private Sheet.
 
 ## Refreshing the data

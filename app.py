@@ -7,6 +7,7 @@ Runs on the real, de-identified dataset exported from the study's SPSS file
 """
 
 import math
+from pathlib import Path
 
 import streamlit as st
 import pandas as pd
@@ -253,10 +254,9 @@ def empty_notice():
     st.info("No calls match the current filters.")
 
 
-def _zip_heatmap(filtered: pd.DataFrame, top_n: int):
-    """Grid of the `top_n` highest-volume zip codes (rows) by measures
-    (columns). Each column is shaded on its own min-max scale, so colors compare
-    zip codes within a measure; the printed numbers are the real values."""
+def _zip_metrics(filtered: pd.DataFrame) -> pd.DataFrame:
+    """One row per zip code (highest volume first) with the measures shown in
+    the zip heat map grid and map."""
     g = filtered.dropna(subset=["zip_code"]).groupby("zip_code")
     m = pd.DataFrame({
         "Calls": g["call_id"].count(),
@@ -266,7 +266,55 @@ def _zip_heatmap(filtered: pd.DataFrame, top_n: int):
         "Onscene (min)": g["onscene_time_min"].mean(),
         "% hang-ups": g["hangup"].apply(lambda x: (x == "Yes").mean() * 100),
     })
-    m = m.sort_values("Calls", ascending=False).head(top_n)
+    return m.sort_values("Calls", ascending=False)
+
+
+@st.cache_data
+def load_zip_centroids() -> pd.DataFrame:
+    """Center point of every US zip code tabulation area (zip, lat, lon), from the
+    Census Bureau's 2023 Gazetteer file. Public geography, not study data."""
+    return pd.read_csv(
+        Path(__file__).parent / "data" / "zip_centroids.csv", dtype={"zip_code": str}
+    )
+
+
+MAP_MEASURES = ["% LL calls", "System delay (min)", "Dispatch (min)", "Onscene (min)",
+                "% hang-ups", "Calls"]
+
+
+def _zip_map(filtered: pd.DataFrame, measure: str):
+    """Map with one bubble per zip code: size = number of calls, color = `measure`.
+    Returns (figure or None, number of zip codes left off the map)."""
+    m = _zip_metrics(filtered).reset_index().merge(
+        load_zip_centroids(), on="zip_code", how="left"
+    )
+    no_location = int(m["lat"].isna().sum())
+    no_value = int(m[measure].isna().sum())
+    m = m.dropna(subset=["lat", "lon", measure])
+    if m.empty:
+        return None, no_location + no_value
+    lat_span = m["lat"].max() - m["lat"].min()
+    lon_span = (m["lon"].max() - m["lon"].min()) * math.cos(math.radians(m["lat"].mean()))
+    zoom = max(3.0, min(11.0, math.log2(360 / max(lat_span, lon_span, 0.05)) - 0.8))
+    hover = {c: ":.1f" for c in MAP_MEASURES if c != "Calls"}
+    hover.update({"Calls": True, "lat": False, "lon": False})
+    fig = px.scatter_map(
+        m, lat="lat", lon="lon", size="Calls", color=measure, hover_name="zip_code",
+        hover_data=hover, size_max=28, zoom=zoom,
+        center=dict(lat=m["lat"].mean(), lon=m["lon"].mean()),
+        color_continuous_scale=[[0, "#E3C7E9"], [1, "#4B1F57"]],
+        map_style="carto-positron",
+    )
+    fig.update_traces(marker=dict(opacity=0.8))
+    fig.update_layout(margin=dict(t=0, b=0, l=0, r=0), height=520)
+    return fig, no_location + no_value
+
+
+def _zip_heatmap(filtered: pd.DataFrame, top_n: int):
+    """Grid of the `top_n` highest-volume zip codes (rows) by measures
+    (columns). Each column is shaded on its own min-max scale, so colors compare
+    zip codes within a measure; the printed numbers are the real values."""
+    m = _zip_metrics(filtered).head(top_n)
     if m.empty:
         return None
     span = (m.max() - m.min()).replace(0, float("nan"))
@@ -968,6 +1016,30 @@ evidence about which call center performs better.
             _zip_heatmap(filtered, top_n), use_container_width=True,
             key=f"zip_heatmap_{key}",
         )
+    else:
+        empty_notice()
+
+    st.subheader("Zip Code Map")
+    st.caption(
+        "Each bubble is a zip code, placed at the center of that zip code's area. Bubble "
+        "size = number of calls; color = the measure picked below (darker = higher). "
+        "Zip codes with few calls give unstable averages, so look at bubble size too. "
+        "Hover for the exact values. Zip codes with no value for the chosen measure "
+        "(for example no LL calls, so no system delay) are left off the map.\n\n"
+        "Variables: `zip_code` (matched to zip code center points from the Census "
+        "Bureau's 2023 Gazetteer file), plus the same measures as the grid above."
+    )
+    if filtered["zip_code"].notna().any():
+        map_measure = st.selectbox(
+            "Color bubbles by", MAP_MEASURES, key=f"zip_map_measure_{key}",
+        )
+        map_fig, left_off = _zip_map(filtered, map_measure)
+        if map_fig is None:
+            st.info("No zip codes have a value for this measure in the current filter.")
+        else:
+            st.plotly_chart(map_fig, use_container_width=True, key=f"zip_map_{key}")
+            if left_off:
+                st.caption(f"{left_off} zip code(s) are not shown (no value for this measure).")
     else:
         empty_notice()
 
