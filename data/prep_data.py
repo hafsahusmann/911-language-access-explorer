@@ -33,6 +33,21 @@ COMPLIANCE_DETAIL_MAP = {
 }
 # SPSS `pai_threeway`: what kind of prearrival instructions the call got.
 PREARRIVAL_TYPE_MAP = {0: "None given", 1: "Non-CPR", 2: "CPR"}
+# SPSS `relation` (caller's relationship to the patient, 10 codes) collapsed
+# into the groups used for the compliance-by-relationship chart. The raw coding
+# has no separate "friend" code.
+RELATIONSHIP_GROUP_MAP = {
+    0: "Self",
+    1: "Family / household",  # spouse/partner
+    2: "Family / household",  # adult child
+    3: "Family / household",  # minor child
+    4: "Family / household",  # parent
+    5: "Family / household",  # other household/family member
+    6: "Professional / care staff",  # CNA/care home staff
+    7: "Stranger / other / unknown",  # stranger
+    8: "Stranger / other / unknown",  # other
+    9: "Stranger / other / unknown",  # unknown
+}
 JARGON_VALIDATION_MAP = {0: "No validation", 1: "Validated with jargon", 2: "Validated without jargon"}
 EMOTION_MAP = {0: "None", 1: "Some", 2: "A lot"}
 EMERGENCY_TYPE_MAP = {
@@ -97,6 +112,7 @@ def prep(sav_path: Path) -> pd.DataFrame:
     # Google Sheet's existing columns don't shift.
     out["compliance_detail"] = raw["compliance"].map(COMPLIANCE_DETAIL_MAP)
     out["prearrival_type"] = raw["pai_threeway"].map(PREARRIVAL_TYPE_MAP)
+    out["relationship_group"] = raw["relation"].map(RELATIONSHIP_GROUP_MAP)
 
     return out
 

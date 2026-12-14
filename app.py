@@ -335,16 +335,22 @@ def count_bar(summary, x, color, show_pct, *, barmode, order=None,
 #   compliance         Compliance / No compliance (SPSS compliance_bin)
 #   compliance_detail  5-level coding behind it (SPSS compliance)
 #   prearrival_type    None given / Non-CPR / CPR (SPSS pai_threeway)
-# compliance_detail and prearrival_type were added to prep_data.py in Nov 2026.
-# If the Google Sheet doesn't have them yet, the parts that need them are
-# skipped with a note instead of crashing.
+#   relationship_group Self / Family-household / Professional / Stranger-other-
+#                      unknown, grouped from SPSS relation
+# compliance_detail and prearrival_type were added to prep_data.py in Nov 2026,
+# relationship_group in Dec 2026. If the Google Sheet doesn't have them yet, the
+# parts that need them are skipped with a note instead of crashing.
 # ---------------------------------------------------------------------------
 COMPARE_OPTIONS = {
     "Prearrival type": "prearrival_type",
+    "Relationship to patient": "relationship_group",
     "Language group": "lang_group",
     "Call center": "call_center",
 }
 LANG_GROUP_ORDER = ["Spanish", "High-frequency", "Low-frequency", "Unknown"]
+RELATIONSHIP_ORDER = [
+    "Self", "Family / household", "Professional / care staff", "Stranger / other / unknown",
+]
 
 
 def _compliance_rates(pai: pd.DataFrame, group_col: str | None) -> pd.DataFrame:
@@ -376,6 +382,8 @@ def _compliance_rate_chart(pai: pd.DataFrame, compare_by: str) -> go.Figure:
         present = set(rates[group_col]) if len(rates) else set()
         if group_col == "lang_group":
             order = [g for g in LANG_GROUP_ORDER if g in present]
+        elif group_col == "relationship_group":
+            order = [g for g in RELATIONSHIP_ORDER if g in present]
         else:
             order = sorted(present)
 
@@ -524,7 +532,8 @@ def render_compliance_section(filtered: pd.DataFrame, key: str):
         return
 
     st.subheader("Compliance Rate, LL vs. No LL")
-    options = list(COMPARE_OPTIONS) if has_type else [o for o in COMPARE_OPTIONS if o != "Prearrival type"]
+    options = [o for o, col in COMPARE_OPTIONS.items() if col in filtered.columns]
+    has_relationship = "relationship_group" in filtered.columns
     compare_by = st.radio(
         "Compare by", options=options, horizontal=True, key=f"compliance_compare_{key}",
     )
@@ -535,9 +544,13 @@ def render_compliance_section(filtered: pd.DataFrame, key: str):
         "and are worth looking at separately from other PAI. Spanish / High- / "
         "Low-frequency language groups are almost all LL calls; Unknown is almost all "
         "No LL. Call center differences reflect how each center was sampled as much as "
-        "real performance (see About these four call centers).\n\n"
+        "real performance (see About these four call centers). Relationship to patient "
+        "groups the study's `relation` coding: Self; Family / household (spouse/partner, "
+        "adult child, minor child, parent, other household or family member); Professional "
+        "/ care staff (CNA or care home staff); and Stranger / other / unknown. The raw "
+        "coding has no separate friend category.\n\n"
         "Variables: `compliance`, `interpreter_used`, plus `prearrival_type`, "
-        "`lang_group`, or `call_center` depending on the comparison."
+        "`relationship_group`, `lang_group`, or `call_center` depending on the comparison."
     )
     st.plotly_chart(
         _compliance_rate_chart(pai, compare_by),
@@ -547,6 +560,11 @@ def render_compliance_section(filtered: pd.DataFrame, key: str):
         st.caption(
             "To compare CPR vs. other prearrivals, add the `prearrival_type` column to the "
             "Google Sheet (re-run `data/prep_data.py` and re-import `calls.csv`)."
+        )
+    if not has_relationship:
+        st.caption(
+            "To compare by relationship to patient, add the `relationship_group` column to "
+            "the Google Sheet (re-run `data/prep_data.py` and re-import `calls.csv`)."
         )
 
     st.subheader("What Compliance Looked Like")
